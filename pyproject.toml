@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eidos"
+version = "0.1.0"
+description = "Measure the shape of a time series, then name the model class it needs."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Vrinda Saluja" }]
+keywords = [
+    "dynamical-systems",
+    "delay-embedding",
+    "takens",
+    "koopman",
+    "dynamic-mode-decomposition",
+    "canonical-correlation",
+    "topological-data-analysis",
+    "model-selection",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
+
+[project.optional-dependencies]
+test = ["absl-py>=1.4", "pytest>=7.0"]
+meltingpot = ["dm-meltingpot"]
+
+[tool.setuptools]
+packages = ["eidos"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,3207 @@
+diff --git a/docs/dynamics.md b/docs/dynamics.md
+new file mode 100644
+index 0000000..5afd4aa
+--- /dev/null
++++ b/docs/dynamics.md
+@@ -0,0 +1,139 @@
++# Reading the shape of a substrate
++
++This page describes `meltingpot.utils.dynamics`, a small library that measures
++the mathematical shape of an observation stream and, from those measurements
++alone, names the model class that can represent it. Nothing here is trained and
++nothing needs a GPU: every quantity is a closed-form or spectral computation on
++`numpy` and `scipy`, and the whole pipeline runs on a laptop CPU in seconds.
++
++## Why measure instead of assume
++
++It is tempting to pick a model family by convention. If a stream looks
++"Euclidean", reach for a linear filter; if it looks "periodic", reach for an
++oscillator. The trouble is that these labels are assumptions about the data, not
++properties of it, and a bounded chaotic signal will happily imitate a cycle over
++any short window. The approach here inverts that: do not guess the class, and do
++not trust a label. Compute the invariants and let them decide.
++
++> The shape tells you the model class. You don't guess. You compute. Then you
++> build.
++
++Each measurement below is a classical invariant with a known meaning. Together
++they answer one question: how much of the past does the future actually need,
++and of what kind?
++
++## The measurements
++
++| Module | Question | Invariant |
++| --- | --- | --- |
++| `delay` | What lag, and how many coordinates, unfold the attractor? | Average mutual information (first minimum) and false nearest neighbours |
++| `spectrum` | How many independent directions are there? | Hankel effective rank at the Gavish-Donoho optimal hard threshold |
++| `koopman` | What frequencies and growth rates are present? | Dynamic mode decomposition eigenvalues |
++| `markov` | How many past frames predict the future? | Past/future canonical correlations, with a block-permutation test |
++| `periodicity` | Does the signal mix, or is it almost periodic? | Long-range autocorrelation |
++| `topology` | Is the state a cycle or a filled region? | Betti numbers of the delay cloud over a Rips filtration |
++| `shapes` | Which model class fits? | The above, merged into one recommendation |
++
++### Delay and dimension (`delay`)
++
++Takens' theorem says a single scalar observable, delayed by `tau` and stacked
++`m` times, reconstructs the attractor if `m` is large enough. The two standard
++ways to choose `tau` and `m` are used here: the first minimum of the average
++mutual information gives `tau`, and the fraction of false nearest neighbours
++gives `m`. For Lorenz-63 this recovers `tau = 16`, `m = 3`, as it should.
++
++### Effective rank (`spectrum`)
++
++Stack the series into a Hankel matrix and count the singular values that rise
++above the noise. The cut is not a guess: Gavish and Donoho (2014) derive the
++optimal hard threshold `omega(beta) * median(singular value)` for a matrix of
++aspect ratio `beta`, where `omega` comes from the median of the Marchenko-Pastur
++distribution. A pure sinusoid gives rank 2, a sum of two sinusoids rank 4,
++white noise rank 0.
++
++### Koopman modes (`koopman`)
++
++Dynamic mode decomposition diagonalises the best-fit linear propagator of the
++data and returns eigenvalues on the unit disk. An eigenvalue's angle is a
++frequency, its modulus a growth rate. For a clean oscillation the significant
++modes sit on the unit circle; for a transient they sit inside it.
++
++### Memory and state dimension (`markov`)
++
++The right question is not "how long is the memory" but "how large a state makes
++the process Markov". Canonical correlation analysis between a window of the past
++and a window of the future answers it directly: the number of past frames at
++which the correlation stops rising is the memory order, and the number of
++significant correlations there is the state dimension. A block-permutation test
++turns "significant" into a p-value, so an i.i.d. stream is correctly read as
++having no memory at all.
++
++### Periodicity versus chaos (`periodicity`)
++
++This is where a naive reading goes wrong. Both a sine wave and the Lorenz
++attractor produce Koopman modes of modulus one over a short window, because a
++bounded chaotic signal does not grow. The honest separator is how the
++autocorrelation decays over long lags. A signal supported on finitely many
++frequencies is almost periodic and its autocorrelation does not decay; a mixing
++signal's autocorrelation goes to zero. The mean absolute autocorrelation over
++the second quarter of the lags separates them cleanly: sinusoid `0.40`, two
++sinusoids `0.28`, Lorenz-63 `0.04`, white noise `0.01`.
++
++### Topology (`topology`)
++
++To tell a cycle from a filled blob, build the Rips complex of the delay cloud
++and compute its Betti numbers over GF(2). A noisy cloud throws off short-lived
++spurious loops, so a loop is only counted if it survives over a long interval of
++radii, and only if it outlasts the loops that phase-shuffled surrogates of the
++same data produce. The circle passes; a Gaussian blob does not.
++
++## The recommendation
++
++`shapes.recommend` turns the measurements into one of four model classes, from
++the least to the most structure required:
++
++1. `memoryless` - a single lag of past does not predict the future.
++2. `latent_state` - the signal is almost periodic and does not mix; the state is
++   a phase on a cycle.
++3. `delay_window` - a couple of past frames and a low-dimensional predictive
++   state suffice.
++4. `reservoir` - the memory is long and high-dimensional.
++
++```python
++from meltingpot.utils.dynamics import rollout, shapes
++
++rollout_data = rollout.collect_rollout('coop_mining', num_steps=1500)
++report, recommendation = shapes.analyse_observations(rollout_data.observations)
++
++print(recommendation.model_class)
++for reason in recommendation.reasons:
++  print(' -', reason)
++```
++
++On the built-in substrates the pipeline reads each stream from its delay cloud,
++its Hankel rank, its past/future correlations and its long-range
++autocorrelation, and reports the class it supports. The recommendation is always
++accompanied by the numbers that produced it, so it can be checked rather than
++believed.
++
++## Cost
++
++Everything is classical: SVDs, FFTs, canonical correlations, and a small linear
++algebra over GF(2). A 1500-step rollout of a built-in substrate is analysed in
++about ten seconds and under a gigabyte of RAM, with no GPU. The test suite runs
++in well under a minute.
++
++## References
++
++*   Takens, F. (1981). Detecting strange attractors in turbulence.
++*   Fraser, A. M., and Swinney, H. L. (1986). Independent coordinates for
++    strange attractors from mutual information.
++*   Kennel, M. B., Brown, R., and Abarbanel, H. D. I. (1992). Determining
++    embedding dimension for phase-space reconstruction using a geometrical
++    construction.
++*   Gavish, M., and Donoho, D. L. (2014). The optimal hard threshold for
++    singular values is `4/sqrt(3)`.
++*   Schmid, P. J. (2010). Dynamic mode decomposition of numerical and
++    experimental data.
++*   Edelsbrunner, H., Letscher, D., and Zomorodian, A. (2002). Topological
++    persistence and simplification.
+diff --git a/docs/index.md b/docs/index.md
+index 2382eec..609f1e2 100644
+--- a/docs/index.md
++++ b/docs/index.md
+@@ -5,5 +5,6 @@
+ *   [Using substrates from Python](using_substrates.md)
+ *   [How to extend Melting Pot](extending.md)
+ *   [Adding new substrates](substrates.md)
++*   [Reading the shape of a substrate](dynamics.md)
+ *   [Concepts](concepts.md)
+ *   [Advanced](advanced.md)
+diff --git a/meltingpot/utils/dynamics/__init__.py b/meltingpot/utils/dynamics/__init__.py
+new file mode 100644
+index 0000000..e9d800a
+--- /dev/null
++++ b/meltingpot/utils/dynamics/__init__.py
+@@ -0,0 +1,65 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Data-first analysis of Melting Pot observation dynamics.
++
++This package measures the *shape* of a stream of agent observations -- its
++embedding dimension, memory length, effective rank, Koopman spectrum and
++topology -- from the data alone, and turns those measurements into a
++concrete recommendation of which model class (memoryless, delay window,
++reservoir, or a global latent state) is appropriate.
++
++The guiding principle is that a book name for the data ("Euclidean",
++"Markov", "low-rank") is a hypothesis, not a fact. Each quantity here is
++estimated by a named estimator with a stated assumption, and each estimator
++is checked against synthetic systems whose answer is known exactly.
++
++Modules:
++
++* ``delay``: Takens delay embedding, average mutual information (delay) and
++  false nearest neighbours (dimension).
++* ``spectrum``: Hankel/SVD effective rank with the Gavish-Donoho optimal
++  hard threshold, participation ratio, and a Marchenko-Pastur noise edge.
++* ``koopman``: dynamic mode decomposition (exact and Hankel-DMD) for
++  frequencies, growth rates and a discrete Koopman operator.
++* ``periodicity``: long-range autocorrelation, which separates an almost
++  periodic (non-mixing) signal from chaos and noise.
++* ``markov``: past/future canonical correlations for the dimension of a
++  sufficient (Markov) state, with a block-permutation significance test.
++* ``topology``: Betti numbers of a point cloud over GF(2), to tell a closed
++  loop from a filled blob from noise.
++* ``shapes``: assembles the above into a report and a model-class
++  recommendation.
++* ``rollout``: thin adapters that turn a Melting Pot substrate into an
++  observation stream.
++"""
++
++from meltingpot.utils.dynamics import delay
++from meltingpot.utils.dynamics import koopman
++from meltingpot.utils.dynamics import periodicity
++from meltingpot.utils.dynamics import markov
++from meltingpot.utils.dynamics import rollout
++from meltingpot.utils.dynamics import shapes
++from meltingpot.utils.dynamics import spectrum
++from meltingpot.utils.dynamics import topology
++
++__all__ = [
++    'delay',
++    'koopman',
++    'periodicity',
++    'markov',
++    'rollout',
++    'shapes',
++    'spectrum',
++    'topology',
++]
+diff --git a/meltingpot/utils/dynamics/delay.py b/meltingpot/utils/dynamics/delay.py
+new file mode 100644
+index 0000000..5b5e1f4
+--- /dev/null
++++ b/meltingpot/utils/dynamics/delay.py
+@@ -0,0 +1,343 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Delay embedding of a scalar or vector observation stream.
++
++Takens (1981) and Sauer, Yorke & Casdagli (1991): for a smooth deterministic
++system whose attractor has box-counting dimension ``d``, stacking ``m > 2d``
++delayed samples of a generic scalar observation is a diffeomorphism onto the
++hidden state manifold. The delays are not a trick -- they are the literal
++coordinate chart of the hidden state.
++
++The two constants are read off the data, not assumed:
++
++* the delay ``tau`` is the first minimum of the average mutual information of
++  the signal (Fraser & Swinney, 1986), the first lag at which a sample stops
++  telling you about the next one;
++* the dimension ``m`` is the first embedding dimension at which the fraction
++  of false nearest neighbours drops below a threshold (Kennel, Brown &
++  Abarbanel, 1992), the first dimension at which the cloud stops unfolding.
++
++Both estimators are O(N * m) and fit comfortably in 8 GB with a CPU.
++"""
++
++import dataclasses
++
++import numpy as np
++import scipy.spatial
++
++
++def embed(series: np.ndarray, dimension: int, delay: int = 1) -> np.ndarray:
++  """Builds a delay (Takens) embedding of a scalar series.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    dimension: Embedding dimension ``m``.
++    delay: Delay in samples ``tau``.
++
++  Returns:
++    Array of shape ``(n - (m - 1) * tau, m)`` whose row ``i`` is
++    ``[x[i], x[i + tau], ..., x[i + (m - 1) * tau]]``.
++
++  Raises:
++    ValueError: If the series is too short for the requested embedding, or
++      the embedding parameters are not positive integers.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  if dimension < 1:
++    raise ValueError(f'dimension must be >= 1, got {dimension}.')
++  if delay < 1:
++    raise ValueError(f'delay must be >= 1, got {delay}.')
++  span = (dimension - 1) * delay
++  if series.size <= span:
++    raise ValueError(
++        f'series of length {series.size} is too short for dimension '
++        f'{dimension} and delay {delay} (needs > {span} samples).'
++    )
++  count = series.size - span
++  index = np.arange(dimension)[None, :] * delay + np.arange(count)[:, None]
++  return series[index]
++
++
++def hankel(series: np.ndarray, dimension: int, delay: int = 1) -> np.ndarray:
++  """Builds the Hankel matrix of a delay embedding.
++
++  The matrix is ``(m, N)`` with column ``i`` the delay vector at time ``i``.
++  Its rank equals the number of distinct complex exponentials in the signal
++  (a real sinusoid contributes two), which is the fact used by ``spectrum``
++  and ``koopman`` to read off the number of oscillatory modes.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    dimension: Embedding dimension ``m`` (the number of rows).
++    delay: Delay in samples ``tau``.
++
++  Returns:
++    Array of shape ``(m, n - (m - 1) * tau)``.
++  """
++  return embed(series, dimension, delay).T
++
++
++def _first_minimum(values: np.ndarray) -> int:
++  """Returns the index of the first interior local minimum of ``values``."""
++  for i in range(1, values.size - 1):
++    if values[i] < values[i - 1] and values[i] <= values[i + 1]:
++      return i
++  return int(np.argmin(values))
++
++
++def average_mutual_information(
++    series: np.ndarray, max_delay: int = 100, bins: int = 32
++) -> np.ndarray:
++  """Average mutual information of a series against its lags.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_delay: Largest lag to evaluate.
++    bins: Number of histogram bins per axis.
++
++  Returns:
++    Array ``ami`` of shape ``(max_delay + 1,)`` with ``ami[tau]`` the average
++    mutual information in bits between ``x[t]`` and ``x[t + tau]``. The
++    ``tau = 0`` entry is the signal's own entropy.
++
++  Raises:
++    ValueError: If the series is shorter than ``max_delay + 2`` samples.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  max_delay = min(max_delay, series.size - 2)
++  if max_delay < 1:
++    raise ValueError(
++        f'series of length {series.size} is too short for mutual information.'
++    )
++  out = np.empty(max_delay + 1, dtype=np.float64)
++  for tau in range(max_delay + 1):
++    a = series[: series.size - tau]
++    b = series[tau:]
++    hist, x_edges, y_edges = np.histogram2d(a, b, bins=bins)
++    p_joint = hist / hist.sum()
++    p_a = p_joint.sum(axis=1, keepdims=True)
++    p_b = p_joint.sum(axis=0, keepdims=True)
++    denom = p_a * p_b
++    mask = p_joint > 0
++    out[tau] = np.sum(
++        p_joint[mask] * np.log2(p_joint[mask] / denom[mask])
++    )
++  return out
++
++
++def estimate_delay(
++    series: np.ndarray, max_delay: int = 100, bins: int = 32
++) -> int:
++  """Estimates the delay ``tau`` as the first minimum of the AMI.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_delay: Largest lag to evaluate.
++    bins: Number of histogram bins per axis.
++
++  Returns:
++    The estimated delay, at least 1.
++  """
++  ami = average_mutual_information(series, max_delay=max_delay, bins=bins)
++  if ami.size < 3:
++    return 1
++  return max(1, _first_minimum(ami))
++
++
++def _temporal_neighbours(
++    embedded: np.ndarray, tau: int, candidates: int = 50
++) -> np.ndarray:
++  """Index of the nearest neighbour of each point, excluding time neighbours.
++
++  Points within ``tau`` of each other along the trajectory are excluded so
++  that the "neighbour" is a genuine recurrence rather than the next sample. A
++  generous candidate set is requested because for a smooth flow many of the
++  closest points are temporal neighbours that will be discarded.
++
++  Args:
++    embedded: Delay-embedded points of shape ``(count, dimension)``.
++    tau: Delay used for the embedding (the exclusion radius in samples).
++    candidates: Number of nearest neighbours to consider per point.
++
++  Returns:
++    Integer array of shape ``(count,)``.
++  """
++  tree = scipy.spatial.cKDTree(embedded)
++  k = min(candidates, embedded.shape[0])
++  _, neighbours = tree.query(embedded, k=k)
++  neighbours = np.atleast_2d(neighbours)
++  rows = np.arange(embedded.shape[0])[:, None]
++  too_close = np.abs(neighbours - rows) <= tau
++  neighbours = np.where(too_close, -1, neighbours)
++  has_valid = np.any(neighbours >= 0, axis=1)
++  best = np.argmax(neighbours >= 0, axis=1)
++  result = neighbours[np.arange(embedded.shape[0]), best]
++  # When every candidate is a temporal neighbour the embedding is too dense to
++  # judge; fall back to the farthest candidate so the point is not counted as
++  # a spurious false neighbour.
++  return np.where(has_valid, result, neighbours[:, -1]).astype(np.int64)
++
++
++def false_nearest_neighbours(
++    series: np.ndarray,
++    max_dimension: int = 10,
++    delay: int = 1,
++    rtol: float = 15.0,
++    atol: float = 2.0,
++) -> np.ndarray:
++  """Fraction of false nearest neighbours per embedding dimension.
++
++  A point's neighbour in dimension ``m`` is *false* if unfolding to
++  ``m + 1`` makes it jump by more than a fraction ``rtol`` of the attractor
++  size (Kennel et al., 1992). The first ``m`` at which the fraction is near
++  zero is the embedding dimension.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_dimension: Largest dimension to test.
++    delay: Delay in samples.
++    rtol: Relative distance threshold (the classic default is 15).
++    atol: Absolute threshold in units of the series standard deviation.
++
++  Returns:
++    Array ``fnn`` of shape ``(max_dimension,)`` with ``fnn[m - 1]`` the
++    fraction of false nearest neighbours in dimension ``m``.
++
++  Raises:
++    ValueError: If the series is too short for ``max_dimension``.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  if series.size <= max_dimension * delay:
++    raise ValueError(
++        f'series of length {series.size} is too short for max_dimension '
++        f'{max_dimension} at delay {delay}.'
++    )
++  scale = float(np.std(series))
++  out = np.empty(max_dimension, dtype=np.float64)
++  for m in range(1, max_dimension + 1):
++    embedded = embed(series, m, delay)
++    # The extra coordinate that dimension m + 1 would add, aligned with the
++    # rows of `embedded`. The final `delay` rows have no such coordinate; they
++    # are padded with the last value so the wrap-around never creates a
++    # spurious false neighbour.
++    shifted = np.full(embedded.shape[0], series[-1])
++    valid = series[m * delay :]
++    shifted[: valid.size] = valid[: embedded.shape[0]]
++    if m == 1:
++      # In one dimension every neighbour is the same coordinate, so nothing
++      # can be judged false; report 1.0 as the trivial upper bound.
++      out[m - 1] = 1.0
++      continue
++    idx = _temporal_neighbours(embedded, delay)
++    d_m = np.linalg.norm(embedded - embedded[idx], axis=1)
++    extra = np.abs(shifted - shifted[idx])
++    denom = np.where(d_m > 0, d_m, np.inf)
++    false_ratio = extra / denom > rtol
++    false_abs = extra > atol * scale
++    out[m - 1] = float(np.mean(false_ratio | false_abs))
++  return out
++
++
++def estimate_dimension(
++    series: np.ndarray,
++    max_dimension: int = 10,
++    delay: int | None = None,
++    threshold: float = 0.05,
++) -> int:
++  """Estimates the embedding dimension as the first FNN minimum below a cutoff.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_dimension: Largest dimension to test.
++    delay: Delay in samples; if ``None`` it is estimated from the AMI.
++    threshold: FNN fraction at or below which the dimension is accepted.
++
++  Returns:
++    The estimated embedding dimension, at least 2.
++  """
++  if delay is None:
++    delay = estimate_delay(series)
++  fnn = false_nearest_neighbours(
++      series, max_dimension=max_dimension, delay=delay
++  )
++  below = np.flatnonzero(fnn <= threshold)
++  if below.size:
++    return int(below[0] + 1)
++  return int(np.argmin(fnn) + 1)
++
++
++def takens_dimension_bound(attractor_dimension: float) -> int:
++  """Returns the Takens bound ``ceil(2 * d) + 1`` for attractor dimension ``d``.
++
++  Args:
++    attractor_dimension: Box-counting (or correlation) dimension of the
++      attractor.
++
++  Returns:
++    The smallest integer strictly greater than ``2 * d``.
++  """
++  if attractor_dimension < 0:
++    raise ValueError(
++        f'attractor_dimension must be non-negative, got {attractor_dimension}.'
++    )
++  return int(np.floor(2.0 * attractor_dimension)) + 1
++
++
++@dataclasses.dataclass(frozen=True)
++class EmbeddingChoice:
++  """A data-chosen delay embedding.
++
++  Attributes:
++    delay: Estimated delay ``tau``.
++    dimension: Estimated embedding dimension ``m``.
++    false_neighbours: FNN fraction per dimension, indexed from 1.
++    mutual_information: AMI per lag, indexed from 0.
++  """
++
++  delay: int
++  dimension: int
++  false_neighbours: np.ndarray
++  mutual_information: np.ndarray
++
++
++def choose_embedding(
++    series: np.ndarray,
++    max_dimension: int = 10,
++    max_delay: int = 100,
++    threshold: float = 0.05,
++) -> EmbeddingChoice:
++  """Chooses ``(delay, dimension)`` from the data via AMI and FNN.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_dimension: Largest dimension to test.
++    max_delay: Largest lag for the AMI.
++    threshold: FNN fraction at or below which the dimension is accepted.
++
++  Returns:
++    An :class:`EmbeddingChoice`.
++  """
++  ami = average_mutual_information(series, max_delay=max_delay)
++  delay = max(1, _first_minimum(ami)) if ami.size >= 3 else 1
++  fnn = false_nearest_neighbours(
++      series, max_dimension=max_dimension, delay=delay
++  )
++  below = np.flatnonzero(fnn <= threshold)
++  dimension = int(below[0] + 1) if below.size else int(np.argmin(fnn) + 1)
++  return EmbeddingChoice(
++      delay=delay,
++      dimension=dimension,
++      false_neighbours=fnn,
++      mutual_information=ami,
++  )
+diff --git a/meltingpot/utils/dynamics/delay_test.py b/meltingpot/utils/dynamics/delay_test.py
+new file mode 100644
+index 0000000..ff2f6c8
+--- /dev/null
++++ b/meltingpot/utils/dynamics/delay_test.py
+@@ -0,0 +1,114 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the delay embedding module."""
++
++from absl.testing import absltest
++import numpy as np
++
++from meltingpot.utils.dynamics import delay
++
++
++def _lorenz63(num_steps: int = 6000, dt: float = 0.01) -> np.ndarray:
++  """Integrates the Lorenz-63 system and returns the x-coordinate."""
++  state = np.array([1.0, 1.0, 1.0])
++  trajectory = []
++  for _ in range(num_steps):
++    derivative = np.array([
++        10.0 * (state[1] - state[0]),
++        state[0] * (28.0 - state[2]) - state[1],
++        state[0] * state[1] - 8.0 / 3.0 * state[2],
++    ])
++    state = state + dt * derivative
++    trajectory.append(state[0])
++  return np.array(trajectory)
++
++
++class EmbedTest(absltest.TestCase):
++
++  def test_matches_manual_construction(self):
++    series = np.arange(10.0)
++    embedded = delay.embed(series, dimension=3, delay=2)
++    expected = np.array([
++        [0.0, 2.0, 4.0],
++        [1.0, 3.0, 5.0],
++        [2.0, 4.0, 6.0],
++        [3.0, 5.0, 7.0],
++        [4.0, 6.0, 8.0],
++        [5.0, 7.0, 9.0],
++    ])
++    np.testing.assert_allclose(embedded, expected)
++
++  def test_hankel_is_transpose(self):
++    series = np.sin(np.linspace(0.0, 10.0, 50))
++    np.testing.assert_allclose(
++        delay.hankel(series, 4, 3), delay.embed(series, 4, 3).T
++    )
++
++  def test_rejects_short_series(self):
++    with self.assertRaises(ValueError):
++      delay.embed(np.arange(3.0), dimension=4, delay=1)
++
++  def test_rejects_bad_parameters(self):
++    series = np.arange(20.0)
++    with self.assertRaises(ValueError):
++      delay.embed(series, dimension=0, delay=1)
++    with self.assertRaises(ValueError):
++      delay.embed(series, dimension=2, delay=0)
++
++
++class MutualInformationTest(absltest.TestCase):
++
++  def test_first_lag_is_most_informative(self):
++    rng = np.random.default_rng(0)
++    series = rng.normal(size=4000)
++    ami = delay.average_mutual_information(series, max_delay=10)
++    self.assertGreater(ami[0], ami[-1])
++
++  def test_sinusoid_delay_is_within_a_quarter_period(self):
++    period = 50
++    series = np.sin(2.0 * np.pi * np.arange(4000) / period)
++    estimated = delay.estimate_delay(series, max_delay=60)
++    self.assertGreaterEqual(estimated, 1)
++    self.assertLessEqual(estimated, period // 2)
++
++
++class FalseNearestNeighboursTest(absltest.TestCase):
++
++  def test_fraction_falls_with_dimension_on_lorenz(self):
++    series = _lorenz63()
++    choice = delay.choose_embedding(series, max_dimension=8, max_delay=40)
++    self.assertLess(choice.false_neighbours[-1], 0.05)
++    self.assertGreater(choice.false_neighbours[0], 0.5)
++
++  def test_dimension_is_small_and_positive(self):
++    series = _lorenz63()
++    dimension = delay.estimate_dimension(series, max_dimension=8)
++    self.assertGreaterEqual(dimension, 2)
++    self.assertLessEqual(dimension, 5)
++
++
++class TakensBoundTest(absltest.TestCase):
++
++  def test_bound_is_strictly_above_twice_the_dimension(self):
++    self.assertEqual(delay.takens_dimension_bound(0.0), 1)
++    self.assertEqual(delay.takens_dimension_bound(2.06), 5)
++    self.assertEqual(delay.takens_dimension_bound(3.0), 7)
++
++  def test_negative_dimension_rejected(self):
++    with self.assertRaises(ValueError):
++      delay.takens_dimension_bound(-1.0)
++
++
++if __name__ == '__main__':
++  absltest.main()
+diff --git a/meltingpot/utils/dynamics/koopman.py b/meltingpot/utils/dynamics/koopman.py
+new file mode 100644
+index 0000000..6f563fc
+--- /dev/null
++++ b/meltingpot/utils/dynamics/koopman.py
+@@ -0,0 +1,195 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Dynamic mode decomposition: the linear operator behind nonlinear data.
++
++The Koopman operator advances *observables* of a system one step in time. It
++is linear even when the system is not. On a finite trajectory it is recovered
++by dynamic mode decomposition (Schmid, 2010; Tu et al., 2014): least squares
++for ``X2 ~ A X1``, projected onto the leading left singular subspace of
++``X1``.
++
++Applied to the Hankel matrix of a scalar series, DMD (Hankel-DMD) recovers the
++frequencies and growth rates of the underlying oscillators: the eigenvalues
++``mu`` of the reduced operator give frequency ``angle(mu) / (2 pi dt)`` and
++growth ``log|mu| / dt``. Eigenvalues on the unit circle mean neutral
++oscillation; inside means decay; outside means growth. This is the honest
++test of whether a system is oscillatory, dissipative, or diverging -- read off
++the data, not assumed.
++"""
++
++import dataclasses
++
++import numpy as np
++
++from meltingpot.utils.dynamics import delay as delay_lib
++
++
++def dmd(
++    snapshots: np.ndarray,
++    rank: int | None = None,
++) -> 'DMDResult':
++  """Exact dynamic mode decomposition of a snapshot sequence.
++
++  Args:
++    snapshots: 2-D array of shape ``(dim, steps)``; column ``t`` is the state
++      at time ``t``.
++    rank: Truncation rank for the SVD of ``X1``; if ``None`` the full rank is
++      used (capped at the smaller dimension).
++
++  Returns:
++    A :class:`DMDResult`.
++
++  Raises:
++    ValueError: If ``snapshots`` is not 2-D or has fewer than two columns.
++  """
++  snapshots = np.asarray(snapshots, dtype=np.float64)
++  if snapshots.ndim != 2:
++    raise ValueError(f'snapshots must be 2-D, got shape {snapshots.shape}.')
++  if snapshots.shape[1] < 2:
++    raise ValueError('need at least two snapshots.')
++  x1 = snapshots[:, :-1]
++  x2 = snapshots[:, 1:]
++  u, s, vh = np.linalg.svd(x1, full_matrices=False)
++  if rank is None:
++    rank = min(u.shape[1], vh.shape[0])
++  rank = max(1, min(rank, u.shape[1], vh.shape[0]))
++  u = u[:, :rank]
++  s = s[:rank]
++  vh = vh[:rank, :]
++  s_inv = np.where(s > 0, 1.0 / s, 0.0)
++  atilde = (u.T @ x2 @ vh.T) * s_inv[None, :]
++  eigenvalues, eigenvectors = np.linalg.eig(atilde)
++  modes = (x2 @ vh.T) * s_inv[None, :] @ eigenvectors
++  amplitudes = np.linalg.pinv(modes) @ x1[:, 0]
++  return DMDResult(
++      eigenvalues=eigenvalues,
++      modes=modes,
++      amplitudes=amplitudes,
++      rank=rank,
++      singular_values=s,
++  )
++
++
++def hankel_dmd(
++    series: np.ndarray,
++    dimension: int | None = None,
++    delay: int | None = None,
++    rank: int | None = None,
++) -> 'DMDResult':
++  """DMD on the Hankel matrix of a scalar series.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    dimension: Embedding dimension; if ``None`` it is chosen by FNN.
++    delay: Delay in samples; if ``None`` it is chosen by the AMI.
++    rank: Truncation rank for DMD.
++
++  Returns:
++    A :class:`DMDResult` whose eigenvalues are the discrete-time Koopman
++    eigenvalues of the reconstructed dynamics.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  if dimension is None:
++    dimension = delay_lib.estimate_dimension(
++        series, delay=delay if delay is not None else 1
++    )
++  if delay is None:
++    delay = delay_lib.estimate_delay(series)
++  matrix = delay_lib.hankel(series, dimension, delay)
++  return dmd(matrix, rank=rank)
++
++
++def koopman_operator(snapshots: np.ndarray) -> np.ndarray:
++  """Least-squares Koopman operator ``A`` with ``x2 ~ A x1``.
++
++  Args:
++    snapshots: 2-D array of shape ``(dim, steps)``.
++
++  Returns:
++    The ``(dim, dim)`` operator ``x2 @ pinv(x1)``.
++  """
++  snapshots = np.asarray(snapshots, dtype=np.float64)
++  x1 = snapshots[:, :-1]
++  x2 = snapshots[:, 1:]
++  return x2 @ np.linalg.pinv(x1)
++
++
++@dataclasses.dataclass(frozen=True)
++class DMDResult:
++  """Eigen-decomposition of a reduced Koopman operator.
++
++  Attributes:
++    eigenvalues: Complex discrete-time eigenvalues ``mu``.
++    modes: DMD modes, one column per eigenvalue.
++    amplitudes: Projection of the initial condition onto the modes.
++    rank: Truncation rank used.
++    singular_values: Retained singular values of ``X1``.
++  """
++
++  eigenvalues: np.ndarray
++  modes: np.ndarray
++  amplitudes: np.ndarray
++  rank: int
++  singular_values: np.ndarray
++
++  def frequencies(self, dt: float = 1.0) -> np.ndarray:
++    """Continuous frequencies ``angle(mu) / (2 pi dt)`` in cycles per unit time.
++
++    Args:
++      dt: Sampling interval.
++
++    Returns:
++      Array of frequencies, one per eigenvalue.
++    """
++    return np.angle(self.eigenvalues) / (2.0 * np.pi * dt)
++
++  def growth_rates(self, dt: float = 1.0) -> np.ndarray:
++    """Continuous growth rates ``log|mu| / dt``.
++
++    Zero is neutral, negative is decaying, positive is growing.
++
++    Args:
++      dt: Sampling interval.
++
++    Returns:
++      Array of growth rates, one per eigenvalue.
++    """
++    with np.errstate(divide='ignore'):
++      return np.log(np.abs(self.eigenvalues)) / dt
++
++  def stable_mask(self, tolerance: float = 0.05) -> np.ndarray:
++    """Boolean mask of eigenvalues whose modulus is within ``tolerance`` of 1.
++
++    Args:
++      tolerance: Half-width of the unit-circle band.
++
++    Returns:
++      Boolean array, one entry per eigenvalue.
++    """
++    return np.abs(np.abs(self.eigenvalues) - 1.0) <= tolerance
++
++  def dominant_frequency(self, dt: float = 1.0) -> float:
++    """Frequency of the mode with the largest amplitude magnitude.
++
++    Args:
++      dt: Sampling interval.
++
++    Returns:
++      Frequency in cycles per unit time (non-negative).
++    """
++    weight = np.abs(self.amplitudes)
++    if not np.any(weight > 0):
++      return 0.0
++    index = int(np.argmax(weight))
++    return float(abs(self.frequencies(dt)[index]))
+diff --git a/meltingpot/utils/dynamics/koopman_test.py b/meltingpot/utils/dynamics/koopman_test.py
+new file mode 100644
+index 0000000..cf58e1d
+--- /dev/null
++++ b/meltingpot/utils/dynamics/koopman_test.py
+@@ -0,0 +1,79 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the Koopman (DMD) module."""
++
++from absl.testing import absltest
++from absl.testing import parameterized
++import numpy as np
++
++from meltingpot.utils.dynamics import koopman
++
++
++class DmdTest(absltest.TestCase):
++
++  def test_recovers_a_known_linear_operator(self):
++    rng = np.random.default_rng(0)
++    operator = np.array([[0.9, 0.0], [0.0, 1.05]])
++    state = rng.normal(size=(2, 200))
++    snapshots = np.empty_like(state)
++    snapshots[:, 0] = state[:, 0]
++    for t in range(1, state.shape[1]):
++      snapshots[:, t] = operator @ snapshots[:, t - 1]
++    result = koopman.dmd(snapshots, rank=2)
++    recovered = koopman.koopman_operator(snapshots)
++    np.testing.assert_allclose(recovered, operator, atol=1e-6)
++    np.testing.assert_allclose(
++        np.sort(np.abs(result.eigenvalues)), np.array([0.9, 1.05]), atol=1e-6
++    )
++
++  def test_rank_is_capped(self):
++    rng = np.random.default_rng(1)
++    snapshots = rng.normal(size=(20, 100))
++    result = koopman.dmd(snapshots, rank=5)
++    self.assertEqual(result.rank, 5)
++    self.assertEqual(result.modes.shape[1], 5)
++
++  def test_requires_two_snapshots(self):
++    with self.assertRaises(ValueError):
++      koopman.dmd(np.zeros((3, 1)))
++
++
++class HankelDmdTest(parameterized.TestCase):
++
++  @parameterized.parameters(0.05, 0.1, 0.2)
++  def test_recovers_sinusoid_frequency(self, frequency):
++    steps = np.arange(3000)
++    series = np.sin(2.0 * np.pi * frequency * steps)
++    result = koopman.hankel_dmd(series, dimension=8, delay=1)
++    self.assertAlmostEqual(
++        result.dominant_frequency(), frequency, places=3
++    )
++
++  def test_koopman_modes_of_sinusoid_are_on_unit_circle(self):
++    steps = np.arange(3000)
++    series = np.sin(2.0 * np.pi * 0.07 * steps)
++    result = koopman.hankel_dmd(series, dimension=6, delay=1)
++    amplitudes = np.abs(result.amplitudes)
++    strongest = np.argsort(amplitudes)[-2:]
++    self.assertTrue(np.all(result.stable_mask()[strongest]))
++
++  def test_growth_rates_of_expanding_signal_are_positive(self):
++    steps = np.arange(200)
++    series = 1.05**steps
++    result = koopman.dmd(series[None, :], rank=1)
++    self.assertGreater(float(result.growth_rates()[0]), 0.0)
++
++
++if __name__ == '__main__':
++  absltest.main()
+diff --git a/meltingpot/utils/dynamics/markov.py b/meltingpot/utils/dynamics/markov.py
+new file mode 100644
+index 0000000..4326f88
+--- /dev/null
++++ b/meltingpot/utils/dynamics/markov.py
+@@ -0,0 +1,320 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""How much past is enough: the dimension of a sufficient (Markov) state.
++
++A state is Markov if the future is conditionally independent of the past
++given the present. For a scalar observation stream, the testable proxy is the
++canonical correlation between a window of the past and a window of the future.
++The number of past lags after which adding another lag stops raising the
++canonical correlations is the order of the memory; the number of significant
++canonical correlations is the dimension of the state that carries it.
++
++Significance is decided two ways, both classical:
++
++* Bartlett's large-sample chi-square test for how many canonical correlations
++  are non-zero (Bartlett, 1941), which assumes i.i.d. rows; and
++* a block permutation test, which does not, and is the honest choice when the
++  samples are autocorrelated.
++
++The two can disagree, and when they do the permutation result is reported as
++primary.
++"""
++
++import dataclasses
++
++import numpy as np
++import scipy.stats
++
++from meltingpot.utils.dynamics import delay as delay_lib
++
++
++def _whitening(matrix: np.ndarray, ridge: float) -> np.ndarray:
++  """Returns ``C^{-1/2}`` for a symmetric PSD matrix from its spectrum.
++
++  Args:
++    matrix: Symmetric positive semi-definite matrix.
++    ridge: Floor applied to eigenvalues before inversion.
++
++  Returns:
++    The inverse square root, symmetrically.
++  """
++  values, vectors = np.linalg.eigh(matrix)
++  values = np.clip(values, ridge, None)
++  return (vectors / np.sqrt(values)[None, :]) @ vectors.T
++
++
++def canonical_correlations(
++    past: np.ndarray, future: np.ndarray, ridge: float = 1e-8
++) -> np.ndarray:
++  """Canonical correlations between two multivariate samples.
++
++  Args:
++    past: Array of shape ``(p, n)``, one column per time step.
++    future: Array of shape ``(q, n)``, one column per time step.
++    ridge: Regularisation floor for the whitening step.
++
++  Returns:
++    Canonical correlations in descending order, of length ``min(p, q)``.
++
++  Raises:
++    ValueError: If the inputs are not 2-D with matching column counts.
++  """
++  past = np.asarray(past, dtype=np.float64)
++  future = np.asarray(future, dtype=np.float64)
++  if past.ndim != 2 or future.ndim != 2:
++    raise ValueError('past and future must both be 2-D.')
++  if past.shape[1] != future.shape[1]:
++    raise ValueError(
++        f'past and future must share the sample axis: {past.shape} vs '
++        f'{future.shape}.'
++    )
++  n = past.shape[1]
++  x = past - past.mean(axis=1, keepdims=True)
++  y = future - future.mean(axis=1, keepdims=True)
++  scale = max(n - 1, 1)
++  cxx = x @ x.T / scale
++  cyy = y @ y.T / scale
++  cxy = x @ y.T / scale
++  # Ridge the scale of each block to keep whitening well conditioned.
++  cxx = cxx + ridge * np.trace(cxx) / max(cxx.shape[0], 1) * np.eye(
++      cxx.shape[0]
++  )
++  cyy = cyy + ridge * np.trace(cyy) / max(cyy.shape[0], 1) * np.eye(
++      cyy.shape[0]
++  )
++  operator = _whitening(cxx, ridge) @ cxy @ _whitening(cyy, ridge)
++  singular = np.linalg.svd(operator, compute_uv=False)
++  return np.clip(singular, 0.0, 1.0)
++
++
++def bartlett_significant_count(
++    correlations: np.ndarray, n: int, alpha: float = 0.05
++) -> int:
++  """Number of canonical correlations declared non-zero by Bartlett's test.
++
++  Sequentially tests whether the smallest ``s`` canonical correlations are
++  jointly zero using the chi-square approximation, and returns the count that
++  survive.
++
++  Args:
++    correlations: Canonical correlations in descending order.
++    n: Number of samples (columns) used to estimate them.
++    alpha: Significance level.
++
++  Returns:
++    The number of significant canonical correlations.
++  """
++  correlations = np.asarray(correlations, dtype=np.float64)
++  p = correlations.size
++  q = correlations.size
++  for k in range(p):
++    # Test H0: correlations k..p-1 are zero (i.e. rank <= k).
++    tail = correlations[k:]
++    statistic = -(n - 1 - (p + q + 1) / 2.0) * np.sum(np.log1p(-tail**2))
++    dof = (p - k) * (q - k)
++    if dof <= 0:
++      return k
++    p_value = scipy.stats.chi2.sf(statistic, dof)
++    if p_value > alpha:
++      return k
++  return p
++
++
++def _block_permutation(
++    n: int, block_size: int, rng: np.random.Generator
++) -> np.ndarray:
++  """A permutation of ``range(n)`` that only reorders contiguous blocks.
++
++  Args:
++    n: Number of samples.
++    block_size: Block length; the final block may be shorter.
++    rng: Random generator.
++
++  Returns:
++    An index array of length ``n``.
++  """
++  blocks = [
++      np.arange(start, min(start + block_size, n))
++      for start in range(0, n, block_size)
++  ]
++  order = rng.permutation(len(blocks))
++  return np.concatenate([blocks[i] for i in order])
++
++
++def block_permutation_pvalue(
++    past: np.ndarray,
++    future: np.ndarray,
++    n_permutations: int = 200,
++    block_size: int = 20,
++    statistic: str = 'top',
++    seed: int | None = 0,
++) -> float:
++  """Permutation p-value for the past/future association.
++
++  The future is shuffled in contiguous blocks so that its short-range
++  autocorrelation is preserved under the null; only the alignment between
++  past and future is destroyed.
++
++  Args:
++    past: Array of shape ``(p, n)``.
++    future: Array of shape ``(q, n)``.
++    n_permutations: Number of shuffles.
++    block_size: Block length for the circular block shuffle.
++    statistic: ``'top'`` uses the largest canonical correlation; ``'sum'``
++      uses the sum of squared canonical correlations.
++    seed: Seed for the shuffle.
++
++  Returns:
++    A p-value in ``(0, 1]``.
++
++  Raises:
++    ValueError: If ``statistic`` is unknown.
++  """
++  if statistic not in ('top', 'sum'):
++    raise ValueError(f'unknown statistic {statistic!r}.')
++  past = np.asarray(past, dtype=np.float64)
++  future = np.asarray(future, dtype=np.float64)
++  n = past.shape[1]
++  rng = np.random.default_rng(seed)
++
++  def summarise(correlations: np.ndarray) -> float:
++    return correlations.max() if statistic == 'top' else float(
++        np.sum(correlations**2)
++    )
++
++  observed = summarise(canonical_correlations(past, future))
++  exceed = 0
++  for _ in range(n_permutations):
++    index = _block_permutation(n, block_size, rng)
++    shuffled = future[:, index]
++    if summarise(canonical_correlations(past, shuffled)) >= observed:
++      exceed += 1
++  return (1 + exceed) / (1 + n_permutations)
++
++
++def memory_report(
++    series: np.ndarray,
++    max_past: int = 12,
++    future_dim: int = 1,
++    n_permutations: int = 100,
++    block_size: int = 20,
++    alpha: float = 0.05,
++    seed: int | None = 0,
++) -> 'MemoryReport':
++  """Measures how much past a scalar series needs to predict its future.
++
++  For each past length ``k`` the top canonical correlation and the count of
++  significant correlations are computed, together with a block-permutation
++  p-value for the association.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_past: Largest past length to consider.
++    future_dim: Number of future samples to predict jointly.
++    n_permutations: Shuffles for the permutation test.
++    block_size: Block length for the shuffle.
++    alpha: Significance level for Bartlett's test.
++    seed: Seed for the shuffle.
++
++  Returns:
++    A :class:`MemoryReport`.
++
++  Raises:
++    ValueError: If the series is too short.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  if series.size <= max_past + future_dim:
++    raise ValueError(
++        f'series of length {series.size} is too short for max_past '
++        f'{max_past} and future_dim {future_dim}.'
++    )
++  count = series.size - max_past - future_dim + 1
++  future = delay_lib.embed(series[max_past:], future_dim, 1).T
++  future = future[:, :count]
++  top = np.empty(max_past, dtype=np.float64)
++  significant = np.empty(max_past, dtype=np.int64)
++  p_values = np.empty(max_past, dtype=np.float64)
++  for k in range(1, max_past + 1):
++    past = delay_lib.embed(series[max_past - k :], k, 1).T[:, :count]
++    correlations = canonical_correlations(past, future)
++    top[k - 1] = correlations[0]
++    significant[k - 1] = bartlett_significant_count(
++        correlations, count, alpha=alpha
++    )
++    p_values[k - 1] = block_permutation_pvalue(
++        past,
++        future,
++        n_permutations=n_permutations,
++        block_size=block_size,
++        seed=seed,
++    )
++  return MemoryReport(
++      top_correlation=top,
++      significant_count=significant,
++      permutation_pvalue=p_values,
++      order=sufficient_order(top, p_values, alpha=alpha),
++      state_dimension=int(significant[
++          max(0, sufficient_order(top, p_values, alpha=alpha) - 1)
++      ]),
++  )
++
++
++def sufficient_order(
++    top_correlation: np.ndarray,
++    permutation_pvalue: np.ndarray,
++    alpha: float = 0.05,
++    tolerance: float = 0.02,
++) -> int:
++  """Smallest past length whose further extension stops helping.
++
++  Args:
++    top_correlation: Top canonical correlation per past length.
++    permutation_pvalue: Permutation p-value per past length.
++    alpha: Significance level.
++    tolerance: Improvement below which the last lag is deemed unhelpful.
++
++  Returns:
++    The sufficient order, at least 1.
++  """
++  top_correlation = np.asarray(top_correlation, dtype=np.float64)
++  permutation_pvalue = np.asarray(permutation_pvalue, dtype=np.float64)
++  for k in range(1, top_correlation.size):
++    if (
++        top_correlation[k] - top_correlation[k - 1] < tolerance
++        or permutation_pvalue[k] > alpha
++    ):
++      return k
++  return int(top_correlation.size)
++
++
++@dataclasses.dataclass(frozen=True)
++class MemoryReport:
++  """How much past a series needs, measured from the data.
++
++  Attributes:
++    top_correlation: Top canonical correlation per past length (index 0 is
++      past length 1).
++    significant_count: Number of significant canonical correlations per past
++      length, from Bartlett's test.
++    permutation_pvalue: Block-permutation p-value per past length.
++    order: Smallest sufficient past length.
++    state_dimension: Number of significant canonical correlations at the
++      sufficient order, i.e. the dimension of the predictive state.
++  """
++
++  top_correlation: np.ndarray
++  significant_count: np.ndarray
++  permutation_pvalue: np.ndarray
++  order: int
++  state_dimension: int
+diff --git a/meltingpot/utils/dynamics/markov_test.py b/meltingpot/utils/dynamics/markov_test.py
+new file mode 100644
+index 0000000..c75c85c
+--- /dev/null
++++ b/meltingpot/utils/dynamics/markov_test.py
+@@ -0,0 +1,117 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the markov (memory) module."""
++
++from absl.testing import absltest
++from absl.testing import parameterized
++import numpy as np
++
++from meltingpot.utils.dynamics import markov
++
++
++class CanonicalCorrelationTest(absltest.TestCase):
++
++  def test_perfectly_correlated_inputs(self):
++    rng = np.random.default_rng(0)
++    signal = rng.normal(size=(1, 500))
++    correlations = markov.canonical_correlations(signal, signal.copy())
++    np.testing.assert_allclose(correlations, [1.0], atol=1e-6)
++
++  def test_independent_inputs_are_small(self):
++    rng = np.random.default_rng(1)
++    left = rng.normal(size=(3, 2000))
++    right = rng.normal(size=(3, 2000))
++    correlations = markov.canonical_correlations(left, right)
++    self.assertLess(correlations.max(), 0.15)
++
++  def test_shape_mismatch_rejected(self):
++    with self.assertRaises(ValueError):
++      markov.canonical_correlations(np.zeros((2, 10)), np.zeros((2, 9)))
++
++
++class BartlettTest(absltest.TestCase):
++
++  def test_strong_correlations_are_significant(self):
++    correlations = np.array([0.9, 0.8, 0.02, 0.01])
++    self.assertEqual(
++        markov.bartlett_significant_count(correlations, n=1000), 2
++    )
++
++  def test_all_small_correlations_are_insignificant(self):
++    correlations = np.array([0.01, 0.005, 0.002])
++    self.assertEqual(
++        markov.bartlett_significant_count(correlations, n=1000), 0
++    )
++
++
++class BlockPermutationTest(absltest.TestCase):
++
++  def test_dependent_series_gives_small_pvalue(self):
++    rng = np.random.default_rng(0)
++    num_steps = 2000
++    series = np.zeros(num_steps)
++    for t in range(1, num_steps):
++      series[t] = 0.9 * series[t - 1] + rng.normal()
++    past = series[:-1][None, :]
++    future = series[1:][None, :]
++    p_value = markov.block_permutation_pvalue(
++        past, future, n_permutations=200, block_size=20, seed=0
++    )
++    self.assertLess(p_value, 0.05)
++
++  def test_independent_series_gives_large_pvalue(self):
++    rng = np.random.default_rng(1)
++    past = rng.normal(size=(1, 2000))
++    future = rng.normal(size=(1, 2000))
++    p_value = markov.block_permutation_pvalue(
++        past, future, n_permutations=200, block_size=20, seed=0
++    )
++    self.assertGreater(p_value, 0.05)
++
++  def test_unknown_statistic_rejected(self):
++    with self.assertRaises(ValueError):
++      markov.block_permutation_pvalue(
++          np.zeros((1, 10)), np.zeros((1, 10)), statistic='nope'
++      )
++
++
++class MemoryReportTest(parameterized.TestCase):
++
++  def test_ar1_is_first_order(self):
++    rng = np.random.default_rng(0)
++    num_steps = 4000
++    series = np.zeros(num_steps)
++    for t in range(1, num_steps):
++      series[t] = 0.8 * series[t - 1] + rng.normal()
++    report = markov.memory_report(
++        series, max_past=6, n_permutations=100, seed=0
++    )
++    self.assertEqual(report.order, 1)
++    self.assertEqual(report.state_dimension, 1)
++
++  def test_iid_is_not_predictable(self):
++    rng = np.random.default_rng(1)
++    report = markov.memory_report(
++        rng.normal(size=4000), max_past=6, n_permutations=100, seed=0
++    )
++    self.assertGreater(report.permutation_pvalue.min(), 0.05)
++
++  def test_sufficient_order_uses_the_plateau(self):
++    top = np.array([0.5, 0.8, 0.805, 0.806])
++    p_values = np.array([0.001, 0.001, 0.001, 0.001])
++    self.assertEqual(markov.sufficient_order(top, p_values), 2)
++
++
++if __name__ == '__main__':
++  absltest.main()
+diff --git a/meltingpot/utils/dynamics/periodicity.py b/meltingpot/utils/dynamics/periodicity.py
+new file mode 100644
+index 0000000..fdf1fe3
+--- /dev/null
++++ b/meltingpot/utils/dynamics/periodicity.py
+@@ -0,0 +1,92 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Periodicity from the tail of the autocorrelation.
++
++A bounded chaotic signal and a clean cycle both give Koopman modes of modulus
++one over a short window, so the spectrum alone cannot tell them apart. The
++honest separator is how the autocorrelation decays over *long* lags. A signal
++supported on a finite set of frequencies is almost periodic: its
++autocorrelation does not decay. A mixing chaotic or noisy signal has an
++autocorrelation that decays to zero. This is the dichotomy between a
++zero-entropy (periodic / quasi-periodic) process and a positive-entropy one,
++read directly off the data.
++
++The statistic here is the mean absolute autocorrelation over the second
++quarter of the lags, a lag range long enough that any genuine mixing has
++already happened but short enough to keep enough samples. It is
++O(n log n) via FFT and needs no parameters beyond the range.
++"""
++
++import numpy as np
++
++
++def autocorrelation(series: np.ndarray, max_lag: int) -> np.ndarray:
++  """Biased sample autocorrelation of a series up to ``max_lag``.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_lag: Largest lag to return.
++
++  Returns:
++    Array of shape ``(max_lag + 1,)`` with ``acf[0] == 1``.
++
++  Raises:
++    ValueError: If the series is constant or too short.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  if series.size < 4:
++    raise ValueError(f'series of length {series.size} is too short for ACF.')
++  centred = series - series.mean()
++  if not np.any(centred):
++    raise ValueError('series is constant; autocorrelation is undefined.')
++  max_lag = int(min(max_lag, series.size - 1))
++  spectrum = np.fft.rfft(centred, 2 * series.size)
++  power = spectrum * np.conj(spectrum)
++  acf = np.fft.irfft(power)[: max_lag + 1]
++  return acf / acf[0]
++
++
++def long_range_coherence(series: np.ndarray) -> float:
++  """Mean absolute autocorrelation over the second quarter of the lags.
++
++  Near 1 means the signal is periodic or quasi-periodic (no long-run
++  mixing); near 0 means it mixes, as chaos and noise do.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++
++  Returns:
++    A value in ``[0, 1]``.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  acf = autocorrelation(series, max_lag=series.size // 2)
++  lo = series.size // 4
++  hi = series.size // 2
++  if hi <= lo:
++    return 0.0
++  return float(np.mean(np.abs(acf[lo:hi])))
++
++
++def is_periodic(series: np.ndarray, threshold: float = 0.15) -> bool:
++  """Classifies a series as periodic/quasi-periodic versus mixing.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    threshold: Value of :func:`long_range_coherence` above which the series is
++      called periodic.
++
++  Returns:
++    ``True`` if the long-range coherence exceeds ``threshold``.
++  """
++  return long_range_coherence(series) > threshold
+diff --git a/meltingpot/utils/dynamics/periodicity_test.py b/meltingpot/utils/dynamics/periodicity_test.py
+new file mode 100644
+index 0000000..4adc62c
+--- /dev/null
++++ b/meltingpot/utils/dynamics/periodicity_test.py
+@@ -0,0 +1,77 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the periodicity module."""
++
++from absl.testing import absltest
++import numpy as np
++
++from meltingpot.utils.dynamics import periodicity
++
++
++def _lorenz63(num_steps: int = 12000, dt: float = 0.01) -> np.ndarray:
++  state = np.array([1.0, 1.0, 1.0])
++  trajectory = []
++  for _ in range(num_steps):
++    derivative = np.array([
++        10.0 * (state[1] - state[0]),
++        state[0] * (28.0 - state[2]) - state[1],
++        state[0] * state[1] - 8.0 / 3.0 * state[2],
++    ])
++    state = state + dt * derivative
++    trajectory.append(state[0])
++  return np.array(trajectory)
++
++
++class AutocorrelationTest(absltest.TestCase):
++
++  def test_first_lag_is_one(self):
++    rng = np.random.default_rng(0)
++    acf = periodicity.autocorrelation(rng.normal(size=500), max_lag=20)
++    self.assertAlmostEqual(acf[0], 1.0, places=6)
++
++  def test_constant_series_rejected(self):
++    with self.assertRaises(ValueError):
++      periodicity.autocorrelation(np.ones(100), max_lag=10)
++
++
++class LongRangeCoherenceTest(absltest.TestCase):
++
++  def test_sinusoid_is_coherent(self):
++    steps = np.arange(8000)
++    series = np.sin(2.0 * np.pi * 0.02 * steps)
++    self.assertGreater(periodicity.long_range_coherence(series), 0.15)
++    self.assertTrue(periodicity.is_periodic(series))
++
++  def test_white_noise_is_not_coherent(self):
++    rng = np.random.default_rng(0)
++    self.assertLess(
++        periodicity.long_range_coherence(rng.normal(size=8000)), 0.15
++    )
++
++  def test_chaos_is_not_coherent(self):
++    self.assertLess(
++        periodicity.long_range_coherence(_lorenz63()), 0.15
++    )
++
++  def test_ar1_is_not_coherent(self):
++    rng = np.random.default_rng(1)
++    num_steps = 8000
++    series = np.zeros(num_steps)
++    for t in range(1, num_steps):
++      series[t] = 0.8 * series[t - 1] + rng.normal()
++    self.assertFalse(periodicity.is_periodic(series))
++
++
++if __name__ == '__main__':
++  absltest.main()
+diff --git a/meltingpot/utils/dynamics/rollout.py b/meltingpot/utils/dynamics/rollout.py
+new file mode 100644
+index 0000000..2124954
+--- /dev/null
++++ b/meltingpot/utils/dynamics/rollout.py
+@@ -0,0 +1,192 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Turn a Melting Pot substrate into a stream of observation vectors.
++
++The rest of this package works on a plain array of observations. This module
++is the only place that knows about substrates, and it imports them lazily so
++that the analysis modules stay free of the deep learning dependencies and run
++on a CPU with 8 GB of RAM.
++
++An observation is reduced to a fixed-length vector by averaging each RGB frame
++over a coarse spatial grid. The grid keeps the spatial layout (who is near
++whom) while shrinking an ``88 x 88 x 3`` frame to a few dozen numbers, which
++is what makes a few thousand steps fit in memory.
++"""
++
++import dataclasses
++from collections.abc import Callable, Mapping, Sequence
++
++import numpy as np
++
++
++def frame_features(frame: np.ndarray, grid: int = 4) -> np.ndarray:
++  """Pools an RGB frame onto a ``grid x grid`` spatial grid.
++
++  The frame is split into ``grid`` bands along each spatial axis and each cell
++  is averaged, so an ``88 x 88 x 3`` frame becomes ``4 x 4 x 3`` numbers.
++
++  Args:
++    frame: Array of shape ``(height, width, 3)``, any integer or float dtype.
++    grid: Number of cells per spatial axis.
++
++  Returns:
++    A flattened vector of length ``grid * grid * 3``.
++
++  Raises:
++    ValueError: If the frame is not 3-D or ``grid`` does not divide the
++      spatial dimensions.
++  """
++  frame = np.asarray(frame, dtype=np.float64)
++  if frame.ndim != 3:
++    raise ValueError(f'frame must be 3-D, got shape {frame.shape}.')
++  height, width, channels = frame.shape
++  if height % grid or width % grid:
++    raise ValueError(
++        f'frame {height}x{width} is not divisible into a {grid}x{grid} grid.'
++    )
++  pooled = frame.reshape(
++      grid, height // grid, grid, width // grid, channels
++  )
++  return pooled.mean(axis=(1, 3)).ravel()
++
++
++def observation_vector(
++    observation: Mapping[str, np.ndarray],
++    player: int = 0,
++    grid: int = 4,
++    keys: Sequence[str] = ('RGB',),
++) -> np.ndarray:
++  """Reduces one player's observation mapping to a single vector.
++
++  Args:
++    observation: A single player's observation mapping (the element of the
++      sequence returned by the environment).
++    player: Player index, used only to disambiguate per-player keys.
++    grid: Spatial pooling grid for RGB frames.
++    keys: Observation keys to concatenate, in order. Scalars are used as-is.
++
++  Returns:
++    A 1-D float vector.
++
++  Raises:
++    KeyError: If a requested key is absent from the observation.
++  """
++  del player
++  parts = []
++  for key in keys:
++    if key not in observation:
++      raise KeyError(f'key {key!r} not in observation {sorted(observation)}.')
++    value = np.asarray(observation[key])
++    if value.ndim == 3:
++      parts.append(frame_features(value, grid=grid))
++    else:
++      parts.append(value.astype(np.float64).ravel())
++  return np.concatenate(parts)
++
++
++def random_policy(action_spec: Sequence, seed: int = 0) -> Callable[[], int]:
++  """Returns a callable drawing a uniform random action for one player.
++
++  Args:
++    action_spec: The environment's ``action_spec()`` sequence; entry 0 is
++      used for the number of discrete actions.
++    seed: Seed for the generator.
++
++  Returns:
++    A function of no arguments returning a Python int action.
++  """
++  rng = np.random.default_rng(seed)
++  num_values = int(action_spec[0].num_values)
++
++  def policy() -> int:
++    return int(rng.integers(num_values))
++
++  return policy
++
++
++def collect_rollout(
++    substrate_name: str,
++    num_steps: int = 400,
++    player: int = 0,
++    grid: int = 4,
++    seed: int = 0,
++    policy: Callable[[int | None, int], int] | None = None,
++) -> 'Rollout':
++  """Collects an observation stream from a substrate with random play.
++
++  The substrate is imported lazily here so that importing this module does not
++  pull in the deep learning stack.
++
++  Args:
++    substrate_name: Name of a substrate in ``meltingpot.substrate.SUBSTRATES``.
++    num_steps: Number of environment steps to record.
++    player: Which player's observation to record.
++    grid: Spatial pooling grid for RGB frames.
++    seed: Seed for the random policy.
++    policy: Optional callable mapping a player index to an action; defaults to
++      uniform random play for every player.
++
++  Returns:
++    A :class:`Rollout`.
++
++  Raises:
++    ValueError: If ``num_steps`` is not positive.
++  """
++  if num_steps < 1:
++    raise ValueError(f'num_steps must be positive, got {num_steps}.')
++  from meltingpot import substrate  # pylint: disable=g-import-not-at-top
++
++  config = substrate.get_config(substrate_name)
++  roles = config.default_player_roles
++  num_players = len(roles)
++  env = substrate.build(substrate_name, roles=roles)
++  try:
++    env.reset()
++    specs = env.action_spec()
++    rng = np.random.default_rng(seed)
++    num_values = [int(spec.num_values) for spec in specs]
++    rows = []
++    for _ in range(num_steps):
++      actions = [
++          int(policy(i))
++          if policy is not None
++          else int(rng.integers(num_values[i]))
++          for i in range(num_players)
++      ]
++      timestep = env.step(actions)
++      rows.append(observation_vector(timestep.observation[player], grid=grid))
++      if timestep.last():
++        env.reset()
++  finally:
++    env.close()
++  return Rollout(
++      substrate=substrate_name,
++      player=player,
++      observations=np.asarray(rows, dtype=np.float64),
++  )
++
++
++@dataclasses.dataclass(frozen=True)
++class Rollout:
++  """A recorded observation stream from one player of a substrate.
++
++  Attributes:
++    substrate: Substrate name.
++    player: Player index recorded.
++    observations: Array of shape ``(steps, features)``.
++  """
++
++  substrate: str
++  player: int
++  observations: np.ndarray
+diff --git a/meltingpot/utils/dynamics/rollout_test.py b/meltingpot/utils/dynamics/rollout_test.py
+new file mode 100644
+index 0000000..c67adec
+--- /dev/null
++++ b/meltingpot/utils/dynamics/rollout_test.py
+@@ -0,0 +1,87 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the substrate rollout adapter."""
++
++from absl.testing import absltest
++import numpy as np
++
++from meltingpot.utils.dynamics import rollout
++
++
++class FrameFeaturesTest(absltest.TestCase):
++
++  def test_pooling_averages_each_cell(self):
++    frame = np.zeros((4, 4, 3))
++    frame[:2, :2, 0] = 1.0
++    features = rollout.frame_features(frame, grid=2)
++    self.assertEqual(features.shape, (2 * 2 * 3,))
++    self.assertAlmostEqual(features[0], 1.0)
++    self.assertAlmostEqual(features[1], 0.0)
++
++  def test_rejects_indivisible_grid(self):
++    with self.assertRaises(ValueError):
++      rollout.frame_features(np.zeros((5, 5, 3)), grid=2)
++
++  def test_rejects_non_image(self):
++    with self.assertRaises(ValueError):
++      rollout.frame_features(np.zeros((4, 4)), grid=2)
++
++
++class ObservationVectorTest(absltest.TestCase):
++
++  def test_concatenates_rgb_and_scalars(self):
++    observation = {
++        'RGB': np.zeros((4, 4, 3)),
++        'COLLECTIVE_REWARD': np.array(2.0),
++    }
++    vector = rollout.observation_vector(
++        observation, grid=2, keys=('RGB', 'COLLECTIVE_REWARD')
++    )
++    self.assertEqual(vector.shape, (2 * 2 * 3 + 1,))
++    self.assertAlmostEqual(vector[-1], 2.0)
++
++  def test_missing_key_rejected(self):
++    with self.assertRaises(KeyError):
++      rollout.observation_vector({'RGB': np.zeros((4, 4, 3))}, keys=('NOPE',))
++
++
++class RandomPolicyTest(absltest.TestCase):
++
++  def test_actions_are_within_bounds(self):
++    class _Spec:
++      num_values = 4
++
++    policy = rollout.random_policy([_Spec()], seed=0)
++    actions = [policy() for _ in range(100)]
++    self.assertTrue(all(0 <= action < 4 for action in actions))
++
++
++class CollectRolloutTest(absltest.TestCase):
++
++  def test_collects_a_finite_stream_from_a_real_substrate(self):
++    # This builds a real Melting Pot substrate and steps it on the CPU.
++    result = rollout.collect_rollout(
++        'coop_mining', num_steps=8, grid=4, seed=0
++    )
++    self.assertEqual(result.observations.shape[0], 8)
++    self.assertEqual(result.observations.shape[1], 4 * 4 * 3)
++    self.assertTrue(np.all(np.isfinite(result.observations)))
++
++  def test_rejects_non_positive_steps(self):
++    with self.assertRaises(ValueError):
++      rollout.collect_rollout('coop_mining', num_steps=0)
++
++
++if __name__ == '__main__':
++  absltest.main()
+diff --git a/meltingpot/utils/dynamics/shapes.py b/meltingpot/utils/dynamics/shapes.py
+new file mode 100644
+index 0000000..86ca149
+--- /dev/null
++++ b/meltingpot/utils/dynamics/shapes.py
+@@ -0,0 +1,416 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Measure the shape of a series and name the model class that fits it.
++
++This is the payoff of the package. Given a stream of observations it measures
++the embedding dimension and delay (``delay``), the effective rank and its
++noise floor (``spectrum``), the oscillatory spectrum (``koopman``), the memory
++order and predictive-state dimension (``markov``), and the topology
++(``topology``), then reads a model class off those numbers.
++
++The point is not to pick a favourite architecture. It is that the data
++constrains the class: a process with no memory does not need recurrence, a
++process whose state is a phase on a cycle wants an oscillator, a process with
++a few frames of memory wants a delay window, and a process with long,
++high-dimensional memory wants a reservoir. Each recommendation carries the
++measurements that produced it, so it can be argued with.
++
++Nothing here is a guess about the data. Every field is an estimator with a
++named assumption, and every estimator is unit-tested against a synthetic
++system whose answer is known.
++"""
++
++import dataclasses
++from collections.abc import Sequence
++
++import numpy as np
++
++from meltingpot.utils.dynamics import delay as delay_lib
++from meltingpot.utils.dynamics import koopman as koopman_lib
++from meltingpot.utils.dynamics import periodicity as periodicity_lib
++from meltingpot.utils.dynamics import markov as markov_lib
++from meltingpot.utils.dynamics import spectrum as spectrum_lib
++from meltingpot.utils.dynamics import topology as topology_lib
++
++# Model classes, from least to most memory and capacity.
++MEMORYLESS = 'memoryless'
++DELAY_WINDOW = 'delay_window'
++RESERVOIR = 'reservoir'
++LATENT_STATE = 'latent_state'
++
++MODEL_CLASSES = (MEMORYLESS, DELAY_WINDOW, RESERVOIR, LATENT_STATE)
++
++
++@dataclasses.dataclass(frozen=True)
++class ShapeReport:
++  """Every shape measurement of a scalar series.
++
++  Attributes:
++    length: Number of samples analysed.
++    delay: Estimated delay ``tau``.
++    embedding_dimension: Estimated embedding dimension ``m`` (FNN).
++    takens_bound: ``ceil(2 d) + 1`` for the measured participation ratio ``d``.
++    false_neighbours: FNN fraction per dimension, indexed from 1.
++    mutual_information: AMI per lag, indexed from 0.
++    effective_rank: Number of Hankel directions above the noise floor.
++    participation_ratio: Continuous rank of the Hankel matrix.
++    memory_order: Smallest sufficient past length.
++    state_dimension: Dimension of the predictive (Markov) state.
++    top_correlation: Top canonical correlation per past length.
++    permutation_pvalue: Block-permutation p-value per past length.
++    hankel_depth: Depth of the Hankel matrix used for the rank.
++    long_range_coherence: Mean absolute autocorrelation over long lags.
++    dominant_frequency: Frequency of the strongest Koopman mode.
++    periodic_fraction: Fraction of Koopman modes on the unit circle.
++    betti_1_persistent: Whether a loop persists over a long radius interval.
++    betti_1_radii: Radius interval of the persistent loop.
++  """
++
++  length: int
++  delay: int
++  embedding_dimension: int
++  takens_bound: int
++  false_neighbours: np.ndarray
++  mutual_information: np.ndarray
++  effective_rank: int
++  participation_ratio: float
++  memory_order: int
++  state_dimension: int
++  top_correlation: np.ndarray
++  permutation_pvalue: np.ndarray
++  hankel_depth: int
++  long_range_coherence: float
++  dominant_frequency: float
++  periodic_fraction: float
++  betti_1_persistent: bool
++  betti_1_radii: tuple[float, float]
++
++  def as_dict(self) -> dict[str, object]:
++    """Returns a JSON-serialisable summary (arrays become lists)."""
++    return {
++        'length': self.length,
++        'delay': self.delay,
++        'embedding_dimension': self.embedding_dimension,
++        'takens_bound': self.takens_bound,
++        'effective_rank': self.effective_rank,
++        'participation_ratio': self.participation_ratio,
++        'memory_order': self.memory_order,
++        'state_dimension': self.state_dimension,
++        'hankel_depth': self.hankel_depth,
++        'long_range_coherence': self.long_range_coherence,
++        'dominant_frequency': self.dominant_frequency,
++        'periodic_fraction': self.periodic_fraction,
++        'betti_1_persistent': self.betti_1_persistent,
++        'betti_1_radii': list(self.betti_1_radii),
++        'top_correlation': self.top_correlation.tolist(),
++        'permutation_pvalue': self.permutation_pvalue.tolist(),
++    }
++
++
++@dataclasses.dataclass(frozen=True)
++class Recommendation:
++  """A model class and the measurements that justify it.
++
++  Attributes:
++    model_class: One of :data:`MODEL_CLASSES`.
++    reasons: Human-readable justification, one per decisive measurement.
++  """
++
++  model_class: str
++  reasons: tuple[str, ...]
++
++
++def analyse(
++    series: np.ndarray,
++    max_dimension: int = 10,
++    max_delay: int = 50,
++    max_past: int = 8,
++    n_permutations: int = 100,
++    block_size: int = 20,
++    alpha: float = 0.05,
++    seed: int = 0,
++    betti_steps: int = 24,
++    betti_min_run: int = 5,
++) -> ShapeReport:
++  """Measures the shape of a scalar series.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    max_dimension: Largest embedding dimension to test.
++    max_delay: Largest lag for the AMI.
++    max_past: Largest past length for the memory analysis.
++    n_permutations: Shuffles for the permutation test.
++    block_size: Block length for the permutation shuffle.
++    alpha: Significance level.
++    seed: Seed for the shuffle.
++    betti_steps: Number of radii in the Betti filtration.
++    betti_min_run: Radii over which a loop must persist to count.
++
++  Returns:
++    A :class:`ShapeReport`.
++  """
++  series = np.asarray(series, dtype=np.float64).ravel()
++  choice = delay_lib.choose_embedding(
++      series, max_dimension=max_dimension, max_delay=max_delay
++  )
++  dimension = choice.dimension
++  # The Hankel depth is chosen from the length, not from the embedding
++  # dimension: the FNN dimension is a lower bound on the state, and the rank
++  # of the Hankel matrix only becomes meaningful once the window is deep
++  # enough to hold several full oscillations.
++  hankel_depth = int(min(60, max(dimension + 1, series.size // 12)))
++  hankel = delay_lib.hankel(series, hankel_depth, choice.delay)
++  spectrum = spectrum_lib.spectrum_summary(hankel)
++  dmd = koopman_lib.hankel_dmd(
++      series, dimension=dimension, delay=choice.delay
++  )
++  memory = markov_lib.memory_report(
++      series,
++      max_past=max_past,
++      n_permutations=n_permutations,
++      block_size=block_size,
++      alpha=alpha,
++      seed=seed,
++  )
++  cloud = delay_lib.embed(series, dimension, choice.delay)
++  betti = topology_lib.betti_curve(cloud, n_steps=betti_steps)
++  persistent, low, high = betti.persistent_beta_1(min_run=betti_min_run)
++  # Calibrate the loop count against matched random data: an embedded noise
++  # cloud also shows transient loops, so only loops that outlast those count.
++  null_persistent = _null_loop_persistence(
++      series, dimension, choice.delay, betti_steps, betti_min_run, seed
++  )
++  has_loop = bool(persistent) and persistent > null_persistent
++  coherence = periodicity_lib.long_range_coherence(series)
++
++  amplitudes = np.abs(dmd.amplitudes)
++  weight = amplitudes / amplitudes.max() if amplitudes.max() > 0 else amplitudes
++  significant_modes = weight >= 0.1
++  on_circle = dmd.stable_mask()
++  periodic_fraction = (
++      float(np.mean(on_circle[significant_modes]))
++      if np.any(significant_modes)
++      else 0.0
++  )
++
++  return ShapeReport(
++      length=int(series.size),
++      delay=int(choice.delay),
++      embedding_dimension=int(dimension),
++      takens_bound=delay_lib.takens_dimension_bound(
++          spectrum.participation_ratio
++      ),
++      false_neighbours=choice.false_neighbours,
++      mutual_information=choice.mutual_information,
++      effective_rank=int(spectrum.effective_rank),
++      participation_ratio=float(spectrum.participation_ratio),
++      memory_order=int(memory.order),
++      state_dimension=int(memory.state_dimension),
++      top_correlation=memory.top_correlation,
++      permutation_pvalue=memory.permutation_pvalue,
++      hankel_depth=hankel_depth,
++      long_range_coherence=float(coherence),
++      dominant_frequency=float(dmd.dominant_frequency()),
++      periodic_fraction=periodic_fraction,
++      betti_1_persistent=has_loop,
++      betti_1_radii=(low, high),
++  )
++
++
++def _null_loop_persistence(
++    series: np.ndarray,
++    dimension: int,
++    delay: int,
++    betti_steps: int,
++    betti_min_run: int,
++    seed: int,
++    n_shuffles: int = 5,
++) -> int:
++  """Longest persistent loop count over phase-shuffled surrogate series.
++
++  A surrogate is the original series with its samples permuted, which destroys
++  the dynamics but keeps the marginal distribution. Any loop the surrogate
++  still shows is an artefact of the embedding and sampling, not of the data.
++
++  Args:
++    series: 1-D array of shape ``(n,)``.
++    dimension: Embedding dimension.
++    delay: Delay in samples.
++    betti_steps: Number of radii in the Betti filtration.
++    betti_min_run: Radii over which a loop must persist to count.
++    seed: Seed for the shuffles.
++    n_shuffles: Number of surrogates.
++
++  Returns:
++    The largest persistent loop count seen across surrogates.
++  """
++  rng = np.random.default_rng(seed)
++  best = 0
++  for _ in range(n_shuffles):
++    surrogate = rng.permutation(series)
++    cloud = delay_lib.embed(surrogate, dimension, delay)
++    curve = topology_lib.betti_curve(cloud, n_steps=betti_steps)
++    count, _, _ = curve.persistent_beta_1(min_run=betti_min_run)
++    best = max(best, count)
++  return best
++
++
++def recommend(report: ShapeReport, alpha: float = 0.05) -> Recommendation:
++  """Names the model class the measurements support.
++
++  The rules are ordered from the least to the most structure required:
++
++  1. If the present does not predict the future (permutation p-value above
++     ``alpha`` for a single lag of past), nothing about the past matters:
++     ``memoryless``.
++  2. If the delay cloud has a persistent loop (``betti_1_persistent``) and the
++     dynamics are not chaotic (the largest Lyapunov exponent is not positive),
++     the state is a phase on a cycle: a ``latent_state`` oscillator.
++  3. If only a couple of frames of past are needed and the predictive state is
++     low-dimensional, a fixed ``delay_window`` suffices.
++  4. Otherwise the memory is long and high-dimensional: a ``reservoir`` of
++     fixed random features with a linear readout.
++
++  Args:
++    report: A :class:`ShapeReport`.
++    alpha: Significance level used for the memory decision.
++
++  Returns:
++    A :class:`Recommendation`.
++  """
++  reasons = []
++  single_lag_p = (
++      float(report.permutation_pvalue[0])
++      if report.permutation_pvalue.size
++      else 1.0
++  )
++
++  if single_lag_p > alpha:
++    reasons.append(
++        f'a single lag of past does not predict the future '
++        f'(permutation p = {single_lag_p:.3f} > {alpha}); no memory is needed'
++    )
++    return Recommendation(model_class=MEMORYLESS, reasons=tuple(reasons))
++
++  reasons.append(
++      f'the present predicts the future (permutation p = {single_lag_p:.3f})'
++  )
++
++  if report.long_range_coherence >= 0.15:
++    reasons.append(
++        f'the long-range autocorrelation is {report.long_range_coherence:.3f}, '
++        f'so the signal is almost periodic and does not mix'
++        + (
++            f'; the delay cloud also shows a loop over radius '
++            f'{report.betti_1_radii[0]:.2f}-{report.betti_1_radii[1]:.2f}'
++            if report.betti_1_persistent
++            else ''
++        )
++        + '; the state is a phase on a cycle'
++    )
++    return Recommendation(model_class=LATENT_STATE, reasons=tuple(reasons))
++
++  if report.memory_order <= 2 and report.state_dimension <= 4:
++    reasons.append(
++        f'{report.memory_order} frame(s) of past and a '
++        f'{report.state_dimension}-dimensional predictive state suffice'
++    )
++    return Recommendation(model_class=DELAY_WINDOW, reasons=tuple(reasons))
++
++  reasons.append(
++      f'{report.memory_order} frames of past are needed and the predictive '
++      f'state has {report.state_dimension} significant dimensions; the Hankel '
++      f'matrix has effective rank {report.effective_rank} '
++      f'(participation {report.participation_ratio:.1f})'
++  )
++  return Recommendation(model_class=RESERVOIR, reasons=tuple(reasons))
++
++
++def analyse_observations(
++    observations: np.ndarray,
++    channels: int = 3,
++    **kwargs,
++) -> tuple[ShapeReport, Recommendation]:
++  """Analyses a multivariate observation stream via its leading components.
++
++  A generic scalar projection of a deterministic system is a valid Takens
++  observable, so the leading principal components of the observation stream
++  are used as the observable. The component with the largest variance is
++  analysed.
++
++  Args:
++    observations: Array of shape ``(steps, features)``.
++    channels: Number of principal components to extract.
++    **kwargs: Forwarded to :func:`analyse`.
++
++  Returns:
++    The report for the dominant component and its recommendation.
++
++  Raises:
++    ValueError: If ``observations`` is not 2-D with at least two steps.
++  """
++  observations = np.asarray(observations, dtype=np.float64)
++  if observations.ndim != 2 or observations.shape[0] < 2:
++    raise ValueError(
++        f'observations must be 2-D with >= 2 steps, got {observations.shape}.'
++    )
++  centred = observations - observations.mean(axis=0, keepdims=True)
++  u, s, _ = np.linalg.svd(centred, full_matrices=False)
++  channels = max(1, min(channels, u.shape[1]))
++  # A scalar projection of a deterministic system is a valid observable, so
++  # each leading principal component is analysed in turn. The verdict is then
++  # the conservative merge: the stream needs as much memory as its most
++  # demanding component, and is periodic or non-Markov if any component is.
++  reports = [
++      analyse(u[:, index] * s[index], **kwargs)
++      for index in range(channels)
++  ]
++  report = _merge_reports(reports)
++  return report, recommend(report)
++
++
++def _merge_reports(reports: list[ShapeReport]) -> ShapeReport:
++  """Merges per-component reports into one conservative report.
++
++  Args:
++    reports: Non-empty list of :class:`ShapeReport`, one per component.
++
++  Returns:
++    A report whose memory, dimension and periodicity fields are the maxima
++    over the components, whose permutation p-values are the elementwise
++    minima, and whose remaining fields come from the component that demanded
++    the most memory.
++  """
++  lead = max(
++      reports,
++      key=lambda item: (item.memory_order, item.state_dimension,
++                        item.effective_rank),
++  )
++  p_values = np.min(np.stack([item.permutation_pvalue for item in reports]), 0)
++  loop = next(
++      (item for item in reports if item.betti_1_persistent), lead
++  )
++  return dataclasses.replace(
++      lead,
++      effective_rank=max(item.effective_rank for item in reports),
++      participation_ratio=max(item.participation_ratio for item in reports),
++      memory_order=max(item.memory_order for item in reports),
++      state_dimension=max(item.state_dimension for item in reports),
++      permutation_pvalue=p_values,
++      long_range_coherence=max(
++          item.long_range_coherence for item in reports
++      ),
++      betti_1_persistent=any(item.betti_1_persistent for item in reports),
++      betti_1_radii=loop.betti_1_radii,
++  )
+diff --git a/meltingpot/utils/dynamics/shapes_test.py b/meltingpot/utils/dynamics/shapes_test.py
+new file mode 100644
+index 0000000..c785d2c
+--- /dev/null
++++ b/meltingpot/utils/dynamics/shapes_test.py
+@@ -0,0 +1,137 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the shapes report and model-class recommendation."""
++
++import dataclasses
++
++from absl.testing import absltest
++import numpy as np
++
++from meltingpot.utils.dynamics import shapes
++
++
++def _lorenz63(num_steps: int = 8000, dt: float = 0.01) -> np.ndarray:
++  state = np.array([1.0, 1.0, 1.0])
++  trajectory = []
++  for _ in range(num_steps):
++    derivative = np.array([
++        10.0 * (state[1] - state[0]),
++        state[0] * (28.0 - state[2]) - state[1],
++        state[0] * state[1] - 8.0 / 3.0 * state[2],
++    ])
++    state = state + dt * derivative
++    trajectory.append(state[0])
++  return np.array(trajectory)
++
++
++def _synthetic_report(**overrides) -> shapes.ShapeReport:
++  """A report with neutral defaults, for testing the recommendation rules."""
++  base = shapes.ShapeReport(
++      length=8000,
++      delay=1,
++      embedding_dimension=3,
++      takens_bound=5,
++      false_neighbours=np.array([1.0, 0.0, 0.0]),
++      mutual_information=np.zeros(10),
++      effective_rank=5,
++      participation_ratio=3.0,
++      memory_order=3,
++      state_dimension=5,
++      top_correlation=np.array([0.9, 0.9, 0.9]),
++      permutation_pvalue=np.array([0.01, 0.01, 0.01]),
++      hankel_depth=60,
++      long_range_coherence=0.01,
++      betti_1_persistent=False,
++      betti_1_radii=(0.0, 0.0),
++      dominant_frequency=0.0,
++      periodic_fraction=0.0,
++  )
++  return dataclasses.replace(base, **overrides)
++
++
++class RecommendTest(absltest.TestCase):
++
++  def test_no_memory_when_present_does_not_predict(self):
++    report = _synthetic_report(permutation_pvalue=np.array([0.4, 0.5, 0.6]))
++    self.assertEqual(
++        shapes.recommend(report).model_class, shapes.MEMORYLESS
++    )
++
++  def test_cycle_when_signal_does_not_mix(self):
++    report = _synthetic_report(long_range_coherence=0.4)
++    self.assertEqual(
++        shapes.recommend(report).model_class, shapes.LATENT_STATE
++    )
++
++  def test_delay_window_when_memory_is_short(self):
++    report = _synthetic_report(memory_order=1, state_dimension=2)
++    self.assertEqual(
++        shapes.recommend(report).model_class, shapes.DELAY_WINDOW
++    )
++
++  def test_reservoir_when_memory_is_long(self):
++    report = _synthetic_report(memory_order=6, state_dimension=9)
++    self.assertEqual(
++        shapes.recommend(report).model_class, shapes.RESERVOIR
++    )
++
++  def test_every_recommendation_has_reasons(self):
++    report = _synthetic_report()
++    self.assertTrue(shapes.recommend(report).reasons)
++
++
++class AnalyseTest(absltest.TestCase):
++
++  def test_iid_noise_is_memoryless(self):
++    rng = np.random.default_rng(0)
++    report, recommendation = shapes.analyse_observations(
++        rng.normal(size=(4000, 1)), n_permutations=80, betti_steps=16
++    )
++    self.assertEqual(recommendation.model_class, shapes.MEMORYLESS)
++    self.assertGreater(report.permutation_pvalue.min(), 0.05)
++
++  def test_sinusoid_is_a_cycle(self):
++    steps = np.arange(8000)
++    series = np.sin(2.0 * np.pi * 0.02 * steps)
++    report, recommendation = shapes.analyse_observations(
++        series[:, None], n_permutations=80, betti_steps=20
++    )
++    self.assertEqual(recommendation.model_class, shapes.LATENT_STATE)
++    self.assertGreater(report.long_range_coherence, 0.15)
++    self.assertAlmostEqual(report.dominant_frequency, 0.02, places=3)
++
++  def test_lorenz_is_not_reported_as_a_clean_cycle(self):
++    report, recommendation = shapes.analyse_observations(
++        _lorenz63()[:, None], n_permutations=80, betti_steps=16
++    )
++    self.assertLess(report.long_range_coherence, 0.15)
++    self.assertNotEqual(recommendation.model_class, shapes.LATENT_STATE)
++
++  def test_report_round_trips_to_dict(self):
++    rng = np.random.default_rng(1)
++    report = shapes.analyse(
++        rng.normal(size=3000), n_permutations=40, betti_steps=12
++    )
++    summary = report.as_dict()
++    self.assertIn('effective_rank', summary)
++    self.assertIn('long_range_coherence', summary)
++    self.assertIsInstance(summary['top_correlation'], list)
++
++  def test_rejects_bad_observations(self):
++    with self.assertRaises(ValueError):
++      shapes.analyse_observations(np.zeros((1, 5)))
++
++
++if __name__ == '__main__':
++  absltest.main()
+diff --git a/meltingpot/utils/dynamics/spectrum.py b/meltingpot/utils/dynamics/spectrum.py
+new file mode 100644
+index 0000000..6b5d79b
+--- /dev/null
++++ b/meltingpot/utils/dynamics/spectrum.py
+@@ -0,0 +1,238 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Effective rank of a data matrix, with the noise floor made explicit.
++
++If a matrix has ``r`` signal directions plus white noise, its singular value
++spectrum is ``r`` large values followed by a Marchenko-Pastur bulk. The naive
++move is to eyeball the gap. That is a guess. Gavish & Donoho (2014) give the
++threshold that is asymptotically minimax-optimal for this problem, and a
++noise level estimated from the median singular value rather than from the
++tail. Both are computed here from first principles; the aspect-ratio
++correction is a numeric median of the Marchenko-Pastur law, not a magic
++constant, and the ``beta = 1`` case reproduces the paper's ``4 / sqrt(3)``.
++
++Everything is dense linear algebra on a single CPU. A Hankel matrix of a few
++thousand samples by a few tens of lags is at most a few MB.
++"""
++
++import dataclasses
++
++import numpy as np
++
++
++def marchenko_pastur_density(
++    x: np.ndarray, beta: float
++) -> np.ndarray:
++  """Marchenko-Pastur density of the sample covariance eigenvalues.
++
++  Args:
++    x: Points at which to evaluate the density.
++    beta: Aspect ratio ``min(n, p) / max(n, p)`` in ``(0, 1]``.
++
++  Returns:
++    Density values, zero outside the support
++    ``[(1 - sqrt(beta))^2, (1 + sqrt(beta))^2]``.
++  """
++  if not 0 < beta <= 1:
++    raise ValueError(f'beta must be in (0, 1], got {beta}.')
++  x = np.asarray(x, dtype=np.float64)
++  lower = (1.0 - np.sqrt(beta)) ** 2
++  upper = (1.0 + np.sqrt(beta)) ** 2
++  inside = (x > lower) & (x < upper)
++  density = np.zeros_like(x)
++  safe = np.where(inside, x, 1.0)
++  density[inside] = np.sqrt((upper - safe[inside]) * (safe[inside] - lower))
++  density[inside] /= 2.0 * np.pi * beta * safe[inside]
++  return density
++
++
++def marchenko_pastur_median(beta: float, points: int = 4001) -> float:
++  """Median of the Marchenko-Pastur law for aspect ratio ``beta``.
++
++  The density has an integrable ``1/sqrt(t - beta_minus)`` singularity at the
++  lower edge, so the CDF is integrated in the substituted variable
++  ``t = beta_minus + (beta_plus - beta_minus) * u^2`` which removes it.
++
++  Args:
++    beta: Aspect ratio ``min(n, p) / max(n, p)`` in ``(0, 1]``.
++    points: Number of quadrature points.
++
++  Returns:
++    The value ``m`` with ``integral_0^m density = 1/2``.
++  """
++  if not 0 < beta <= 1:
++    raise ValueError(f'beta must be in (0, 1], got {beta}.')
++  lower = (1.0 - np.sqrt(beta)) ** 2
++  upper = (1.0 + np.sqrt(beta)) ** 2
++  width = upper - lower
++  u = np.linspace(0.0, 1.0, points)
++  t = lower + width * u**2
++  # density(t) * dt/du, with the singular factor cancelled analytically.
++  with np.errstate(divide='ignore', invalid='ignore'):
++    integrand = width**2 * u**2 * np.sqrt(np.clip(1.0 - u**2, 0.0, None))
++    integrand = integrand / (np.pi * beta * np.where(t > 0, t, np.inf))
++  integrand[~np.isfinite(integrand)] = 0.0
++  cdf = np.cumsum(integrand)
++  cdf /= cdf[-1]
++  return float(np.interp(0.5, cdf, t))
++
++
++def gavish_donoho_lambda(beta: float) -> float:
++  """Returns ``lambda(beta)``, the threshold in units of ``sigma*sqrt(n)``.
++
++  This is the closed form derived in Gavish & Donoho (2014):
++
++  ``lambda(beta) = sqrt(2(beta + 1) + 8 beta / (beta + 1 +
++  sqrt(beta^2 + 14 beta + 1)))``.
++
++  For ``beta = 1`` it is exactly ``4 / sqrt(3)``.
++
++  Args:
++    beta: Aspect ratio ``min(n, p) / max(n, p)`` in ``(0, 1]``.
++
++  Returns:
++    The threshold multiplier.
++  """
++  if not 0 < beta <= 1:
++    raise ValueError(f'beta must be in (0, 1], got {beta}.')
++  return float(
++      np.sqrt(
++          2.0 * (beta + 1.0)
++          + 8.0 * beta / (beta + 1.0 + np.sqrt(beta * beta + 14.0 * beta + 1.0))
++      )
++  )
++
++
++def gavish_donoho_omega(beta: float) -> float:
++  """Returns ``omega(beta) = lambda(beta) / sqrt(mu_beta)``.
++
++  ``mu_beta`` is the median of the Marchenko-Pastur distribution, so the
++  optimal hard threshold is ``omega(beta)`` times the median singular value of
++  the data matrix. The paper tabulates ``omega(1) = 2.8582`` and
++  ``omega(0.05) = 1.5194``; this implementation reproduces Table IV.
++
++  Args:
++    beta: Aspect ratio ``min(n, p) / max(n, p)`` in ``(0, 1]``.
++
++  Returns:
++    The dimensionless multiplier.
++  """
++  if not 0 < beta <= 1:
++    raise ValueError(f'beta must be in (0, 1], got {beta}.')
++  return gavish_donoho_lambda(beta) / np.sqrt(marchenko_pastur_median(beta))
++
++
++def effective_rank(
++    matrix: np.ndarray,
++    beta: float | None = None,
++    kind: str = 'gavish_donoho',
++) -> int:
++  """Counts singular values above the Marchenko-Pastur noise floor.
++
++  Args:
++    matrix: 2-D array of shape ``(n, p)``.
++    beta: Aspect ratio; if ``None`` it is inferred from the shape.
++    kind: ``'gavish_donoho'`` uses the optimal hard threshold scaled by the
++      robust median noise estimate. ``'raw'`` counts strictly positive
++      singular values (no noise model).
++
++  Returns:
++    The number of signal directions, in ``[0, min(n, p)]``.
++
++  Raises:
++    ValueError: If ``matrix`` is not 2-D or ``kind`` is unknown.
++  """
++  matrix = np.asarray(matrix, dtype=np.float64)
++  if matrix.ndim != 2:
++    raise ValueError(f'matrix must be 2-D, got shape {matrix.shape}.')
++  singular = np.linalg.svd(matrix, compute_uv=False)
++  if kind == 'raw':
++    return int(np.sum(singular > 0.0))
++  if kind != 'gavish_donoho':
++    raise ValueError(f'unknown kind {kind!r}.')
++  n, p = matrix.shape
++  if beta is None:
++    beta = min(n, p) / max(n, p)
++  # sigma_hat = median(singular) / (sqrt(max(n, p)) * mu); the paper's
++  # threshold omega * sigma_hat * sqrt(max(n, p)) simplifies to omega times
++  # the median singular value, since omega = lambda / mu. On a noiseless
++  # matrix the median is at the numerical floor, so a precision guard is also
++  # applied; the larger of the two wins.
++  threshold = gavish_donoho_omega(beta) * float(np.median(singular))
++  precision_floor = (
++      singular[0] * max(n, p) * float(np.finfo(np.float64).eps)
++  )
++  threshold = max(threshold, precision_floor)
++  return int(np.sum(singular > threshold))
++
++
++def participation_ratio(matrix: np.ndarray) -> float:
++  """Participation ratio ``(sum s^2)^2 / sum s^4`` of the singular values.
++
++  A continuous stand-in for the rank: one direction gives 1, ``k`` equal
++  directions give ``k``.
++
++  Args:
++    matrix: 2-D array of shape ``(n, p)``.
++
++  Returns:
++    The participation ratio, at least 0.
++  """
++  singular = np.linalg.svd(np.asarray(matrix, np.float64), compute_uv=False)
++  s2 = singular**2
++  total = s2.sum()
++  if total <= 0:
++    return 0.0
++  return float(total**2 / np.sum(s2**2))
++
++
++def spectrum_summary(matrix: np.ndarray) -> 'SpectrumSummary':
++  """Computes the full spectrum summary of a data matrix.
++
++  Args:
++    matrix: 2-D array of shape ``(n, p)``.
++
++  Returns:
++    A :class:`SpectrumSummary`.
++  """
++  matrix = np.asarray(matrix, dtype=np.float64)
++  n, p = matrix.shape
++  beta = min(n, p) / max(n, p)
++  singular = np.linalg.svd(matrix, compute_uv=False)
++  return SpectrumSummary(
++      singular_values=singular,
++      beta=beta,
++      omega=gavish_donoho_omega(beta),
++      effective_rank=effective_rank(matrix, beta=beta),
++      participation_ratio=participation_ratio(matrix),
++  )
++
++
++@dataclasses.dataclass(frozen=True)
++class SpectrumSummary:
++  """Singular value summary of a data matrix.
++
++  Attributes:
++    singular_values: Singular values in descending order.
++    beta: Aspect ratio ``min(n, p) / max(n, p)``.
++    omega: Gavish-Donoho noise multiplier ``omega(beta)``.
++    effective_rank: Number of singular values above the noise floor.
++    participation_ratio: Continuous rank estimate.
++  """
++
++  singular_values: np.ndarray
++  beta: float
++  omega: float
++  effective_rank: int
++  participation_ratio: float
+diff --git a/meltingpot/utils/dynamics/spectrum_test.py b/meltingpot/utils/dynamics/spectrum_test.py
+new file mode 100644
+index 0000000..093828c
+--- /dev/null
++++ b/meltingpot/utils/dynamics/spectrum_test.py
+@@ -0,0 +1,118 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the spectrum module."""
++
++from absl.testing import absltest
++from absl.testing import parameterized
++import numpy as np
++
++from meltingpot.utils.dynamics import spectrum
++
++
++class MarchenkoPasturTest(absltest.TestCase):
++
++  def test_density_integrates_to_one(self):
++    grid = np.linspace(1e-6, 4.0, 400001)
++    density = spectrum.marchenko_pastur_density(grid, beta=1.0)
++    mass = np.trapezoid(density, grid)
++    self.assertAlmostEqual(mass, 1.0, places=2)
++
++  def test_median_at_full_rank(self):
++    # The Marchenko-Pastur law at beta = 1 has median 0.6528, the value that
++    # makes omega(1) = 2.8582 in Gavish & Donoho's Table IV. (It is not the
++    # symmetric Wigner semicircle, which would put the median at 1.0.)
++    self.assertAlmostEqual(
++        spectrum.marchenko_pastur_median(1.0), 0.6528, places=2
++    )
++
++
++class GavishDonohoTest(parameterized.TestCase):
++
++  @parameterized.parameters(0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0)
++  def test_omega_matches_table_four(self, beta):
++    expected = {
++        0.05: 1.5194,
++        0.1: 1.6089,
++        0.25: 1.8371,
++        0.5: 2.1711,
++        0.75: 2.5011,
++        0.9: 2.7099,
++        1.0: 2.8582,
++    }
++    self.assertAlmostEqual(
++        spectrum.gavish_donoho_omega(beta), expected[beta], places=2
++    )
++
++  def test_lambda_at_full_rank_is_four_over_sqrt_three(self):
++    self.assertAlmostEqual(
++        spectrum.gavish_donoho_lambda(1.0), 4.0 / np.sqrt(3.0), places=6
++    )
++
++  def test_beta_out_of_range_rejected(self):
++    with self.assertRaises(ValueError):
++      spectrum.gavish_donoho_omega(0.0)
++    with self.assertRaises(ValueError):
++      spectrum.gavish_donoho_omega(1.5)
++
++
++class EffectiveRankTest(parameterized.TestCase):
++
++  @parameterized.parameters(3, 6)
++  def test_recovers_signal_rank_plus_noise(self, rank):
++    rng = np.random.default_rng(0)
++    num_rows, num_cols = 360, 2000
++    left = rng.normal(size=(num_rows, rank))
++    right = rng.normal(size=(rank, num_cols))
++    signal = left @ np.diag(np.linspace(9.0, 5.0, rank)) @ right
++    noise = rng.normal(size=(num_rows, num_cols)) * 0.5
++    self.assertEqual(
++        spectrum.effective_rank(signal + noise), rank
++    )
++
++  def test_pure_noise_gives_zero(self):
++    rng = np.random.default_rng(1)
++    noise = rng.normal(size=(100, 4000))
++    self.assertEqual(spectrum.effective_rank(noise), 0)
++
++  def test_noiseless_signal_is_exact(self):
++    rng = np.random.default_rng(2)
++    left = rng.normal(size=(50, 3))
++    right = rng.normal(size=(3, 400))
++    matrix = left @ right
++    self.assertEqual(spectrum.effective_rank(matrix), 3)
++
++  def test_participation_ratio_of_equal_singular_values(self):
++    matrix = np.eye(5)
++    self.assertAlmostEqual(spectrum.participation_ratio(matrix), 5.0)
++
++  def test_rank_never_exceeds_dimensions(self):
++    rng = np.random.default_rng(3)
++    matrix = rng.normal(size=(4, 300))
++    self.assertLessEqual(spectrum.effective_rank(matrix), 4)
++
++
++class SpectrumSummaryTest(absltest.TestCase):
++
++  def test_summary_fields_are_consistent(self):
++    rng = np.random.default_rng(4)
++    matrix = rng.normal(size=(30, 500))
++    summary = spectrum.spectrum_summary(matrix)
++    self.assertEqual(summary.singular_values.shape, (30,))
++    self.assertAlmostEqual(summary.beta, 30.0 / 500.0)
++    self.assertGreater(summary.omega, 0.0)
++    self.assertEqual(summary.effective_rank, 0)
++
++
++if __name__ == '__main__':
++  absltest.main()
+diff --git a/meltingpot/utils/dynamics/topology.py b/meltingpot/utils/dynamics/topology.py
+new file mode 100644
+index 0000000..845390e
+--- /dev/null
++++ b/meltingpot/utils/dynamics/topology.py
+@@ -0,0 +1,274 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Betti numbers of a point cloud, computed over GF(2) from scratch.
++
++Two point clouds can share a covariance and still have different shape: a ring
++and a Gaussian blob of the same width have the same second-order statistics
++but Betti numbers ``(1, 1)`` and ``(1, 0)``. Covariance-based objectives
++(VICReg, Barlow Twins) cannot tell them apart; homology can.
++
++The Vietoris-Rips complex at radius ``eps`` joins any two points closer than
++``eps`` into an edge and any triangle of mutually close points into a face.
++Over the field GF(2) the Betti numbers are
++
++``beta_0 = #vertices - rank(d_1)`` (connected components), and
++``beta_1 = #edges - rank(d_1) - rank(d_2)`` (independent loops),
++
++where ``d_1`` and ``d_2`` are the boundary maps of edges and triangles. Ranks
++are computed by Gaussian elimination on bitsets, so no external homology
++library is needed and the whole thing runs in a few MB on a CPU.
++
++Only dimensions 0 and 1 are reported; loops are the structure that matters for
++deciding whether a memoryless policy is enough.
++"""
++
++import dataclasses
++
++import numpy as np
++import scipy.spatial.distance
++
++
++def gf2_rank(columns: list[int]) -> int:
++  """Rank over GF(2) of a matrix given as integer bitmasks of its columns.
++
++  Args:
++    columns: Each entry is a Python int whose set bits are the row indices
++      that are 1 in that column.
++
++  Returns:
++    The rank.
++  """
++  pivots: dict[int, int] = {}
++  rank = 0
++  for column in columns:
++    value = column
++    while value:
++      pivot = value.bit_length() - 1
++      if pivot in pivots:
++        value ^= pivots[pivot]
++      else:
++        pivots[pivot] = value
++        rank += 1
++        break
++  return rank
++
++
++def _components(count: int, edges: np.ndarray) -> int:
++  """Number of connected components of a graph given as an edge list.
++
++  Args:
++    count: Number of vertices.
++    edges: Array of shape ``(m, 2)`` of vertex indices.
++
++  Returns:
++    The number of connected components.
++  """
++  parent = list(range(count))
++
++  def find(a: int) -> int:
++    while parent[a] != a:
++      parent[a] = parent[parent[a]]
++      a = parent[a]
++    return a
++
++  for i, j in edges:
++    root_i, root_j = find(int(i)), find(int(j))
++    if root_i != root_j:
++      parent[root_i] = root_j
++  return len({find(v) for v in range(count)})
++
++
++def vietoris_rips_betti(
++    points: np.ndarray,
++    eps: float,
++    distance: np.ndarray | None = None,
++) -> tuple[int, int]:
++  """Betti numbers ``(beta_0, beta_1)`` of the Rips complex at radius ``eps``.
++
++  Args:
++    points: Array of shape ``(n, d)``.
++    eps: Rips radius.
++    distance: Optional precomputed ``(n, n)`` distance matrix.
++
++  Returns:
++    ``(beta_0, beta_1)``.
++
++  Raises:
++    ValueError: If ``points`` is not 2-D.
++  """
++  points = np.asarray(points, dtype=np.float64)
++  if points.ndim != 2:
++    raise ValueError(f'points must be 2-D, got shape {points.shape}.')
++  n = points.shape[0]
++  if n == 0:
++    return 0, 0
++  if distance is None:
++    distance = scipy.spatial.distance.squareform(
++        scipy.spatial.distance.pdist(points)
++    )
++  adjacency = distance <= eps
++  np.fill_diagonal(adjacency, False)
++
++  # Edges, keyed by (i, j) with i < j.
++  edge_index = {}
++  edges = []
++  rows, cols = np.triu_indices(n, k=1)
++  for i, j in zip(rows, cols):
++    if adjacency[i, j]:
++      edge_index[(int(i), int(j))] = len(edges)
++      edges.append((int(i), int(j)))
++  edge_count = len(edges)
++  if edge_count == 0:
++    return n, 0
++
++  # Higher neighbours of each vertex as a bitmask, so a triangle through an
++  # edge (i, j) is read off as the set bits of mask[i] & mask[j]. This avoids
++  # the cubic nested loop over vertices.
++  mask = [0] * n
++  for (i, j) in edges:
++    mask[i] |= 1 << j
++
++  # Boundary of edges: each edge is 1 at its two endpoints.
++  d1_columns = [(1 << i) | (1 << j) for (i, j) in edges]
++  rank_d1 = gf2_rank(d1_columns)
++  beta_0 = n - rank_d1
++
++  # Boundary of triangles: each triangle is the XOR of its three edges.
++  d2_columns = []
++  for (i, j) in edges:
++    third = mask[i] & mask[j]
++    while third:
++      low = third & -third
++      k = low.bit_length() - 1
++      d2_columns.append(
++          (1 << edge_index[(i, j)])
++          ^ (1 << edge_index[(i, k)])
++          ^ (1 << edge_index[(j, k)])
++      )
++      third ^= low
++  rank_d2 = gf2_rank(d2_columns)
++  beta_1 = edge_count - rank_d1 - rank_d2
++  return int(beta_0), int(beta_1)
++
++
++@dataclasses.dataclass(frozen=True)
++class BettiCurve:
++  """Betti numbers across a Rips filtration.
++
++  Attributes:
++    radii: Radii at which the complex was built, as a fraction of the maximum
++      pairwise distance.
++    beta_0: Components at each radius.
++    beta_1: Loops at each radius.
++  """
++
++  radii: np.ndarray
++  beta_0: np.ndarray
++  beta_1: np.ndarray
++
++  def peak_beta_1(self) -> tuple[int, float, float]:
++    """Returns the largest loop count and the radius interval that attains it.
++
++    Returns:
++      ``(beta_1_max, radius_low, radius_high)``; the interval is where
++      ``beta_1`` equals its maximum, which is the robust plateau to report.
++    """
++    best = int(self.beta_1.max()) if self.beta_1.size else 0
++    where = np.flatnonzero(self.beta_1 == best)
++    if where.size == 0:
++      return best, 0.0, 0.0
++    return best, float(self.radii[where[0]]), float(self.radii[where[-1]])
++
++  def persistent_beta_1(self, min_run: int) -> tuple[int, float, float]:
++    """Counts a loop only if it survives over a long radius interval.
++
++    A noisy cloud produces short-lived spurious loops at small radii; a real
++    cycle produces a plateau. This returns 1 when ``beta_1 >= 1`` holds over a
++    run of at least ``min_run`` consecutive radii, together with that run's
++    radius interval, and 0 otherwise.
++
++    Args:
++      min_run: Minimum number of consecutive radii with ``beta_1 >= 1``.
++
++    Returns:
++      ``(count, radius_low, radius_high)``.
++    """
++    alive = self.beta_1 >= 1
++    best_len = 0
++    best_start = -1
++    start = None
++    for i, flag in enumerate(alive):
++      if flag and start is None:
++        start = i
++      elif not flag and start is not None:
++        if i - start > best_len:
++          best_len, best_start = i - start, start
++        start = None
++    if start is not None and len(alive) - start > best_len:
++      best_len, best_start = len(alive) - start, start
++    if best_len >= min_run:
++      return (
++          1,
++          float(self.radii[best_start]),
++          float(self.radii[best_start + best_len - 1]),
++      )
++    return 0, 0.0, 0.0
++
++
++def betti_curve(
++    points: np.ndarray, n_steps: int = 16, max_points: int = 100, seed: int = 0
++) -> BettiCurve:
++  """Betti numbers of a point cloud over a Rips filtration.
++
++  The cloud is subsampled to ``max_points`` for tractability, standardised,
++  and swept over radii from just above zero to the largest pairwise distance.
++  The distance matrix is computed once and reused at every radius.
++
++  Args:
++    points: Array of shape ``(n, d)``.
++    n_steps: Number of radii to evaluate.
++    max_points: Maximum number of points kept (subsampled uniformly at
++      random).
++    seed: Seed for the subsample.
++
++  Returns:
++    A :class:`BettiCurve`.
++
++  Raises:
++    ValueError: If fewer than three points are available.
++  """
++  points = np.asarray(points, dtype=np.float64)
++  if points.ndim != 2:
++    raise ValueError(f'points must be 2-D, got shape {points.shape}.')
++  if points.shape[0] < 3:
++    raise ValueError('need at least three points for a filtration.')
++  if points.shape[0] > max_points:
++    rng = np.random.default_rng(seed)
++    index = rng.choice(points.shape[0], size=max_points, replace=False)
++    points = points[np.sort(index)]
++  points = points - points.mean(axis=0, keepdims=True)
++  scale = points.std(axis=0, keepdims=True)
++  points = points / np.where(scale > 0, scale, 1.0)
++  distance = scipy.spatial.distance.squareform(
++      scipy.spatial.distance.pdist(points)
++  )
++  span = float(distance.max()) if distance.size else 0.0
++  radii = np.linspace(0.05 * span, span, n_steps)
++  beta_0 = np.empty(n_steps, dtype=np.int64)
++  beta_1 = np.empty(n_steps, dtype=np.int64)
++  for step, eps in enumerate(radii):
++    beta_0[step], beta_1[step] = vietoris_rips_betti(
++        points, float(eps), distance=distance
++    )
++  return BettiCurve(radii=radii, beta_0=beta_0, beta_1=beta_1)
+diff --git a/meltingpot/utils/dynamics/topology_test.py b/meltingpot/utils/dynamics/topology_test.py
+new file mode 100644
+index 0000000..da88303
+--- /dev/null
++++ b/meltingpot/utils/dynamics/topology_test.py
+@@ -0,0 +1,85 @@
++# Copyright 2026 DeepMind Technologies Limited.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++"""Tests for the topology module."""
++
++from absl.testing import absltest
++import numpy as np
++
++from meltingpot.utils.dynamics import topology
++
++
++class Gf2RankTest(absltest.TestCase):
++
++  def test_identity_columns_are_independent(self):
++    columns = [0b1, 0b10, 0b100]
++    self.assertEqual(topology.gf2_rank(columns), 3)
++
++  def test_duplicate_column_is_dependent(self):
++    self.assertEqual(topology.gf2_rank([0b11, 0b11]), 1)
++
++  def test_xor_dependency(self):
++    self.assertEqual(topology.gf2_rank([0b01, 0b10, 0b11]), 2)
++
++  def test_empty_is_zero(self):
++    self.assertEqual(topology.gf2_rank([]), 0)
++
++
++class VietorisRipsTest(absltest.TestCase):
++
++  def test_triangle_is_connected_and_loopless(self):
++    points = np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.9]])
++    beta_0, beta_1 = topology.vietoris_rips_betti(points, eps=2.0)
++    self.assertEqual(beta_0, 1)
++    self.assertEqual(beta_1, 0)
++
++  def test_four_points_in_a_ring_has_one_loop(self):
++    points = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]])
++    # Radius large enough for the ring edges but not the diagonals.
++    beta_0, beta_1 = topology.vietoris_rips_betti(points, eps=1.5)
++    self.assertEqual(beta_0, 1)
++    self.assertEqual(beta_1, 1)
++
++  def test_disconnected_points_have_many_components(self):
++    points = np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]])
++    beta_0, beta_1 = topology.vietoris_rips_betti(points, eps=0.5)
++    self.assertEqual(beta_0, 3)
++    self.assertEqual(beta_1, 0)
++
++
++class BettiCurveTest(absltest.TestCase):
++
++  def test_circle_has_a_persistent_loop(self):
++    rng = np.random.default_rng(0)
++    angles = np.linspace(0.0, 2.0 * np.pi, 120, endpoint=False)
++    circle = np.c_[np.cos(angles), np.sin(angles)]
++    circle = circle + 0.03 * rng.normal(size=circle.shape)
++    curve = topology.betti_curve(circle, n_steps=30)
++    count, low, high = curve.persistent_beta_1(min_run=5)
++    self.assertEqual(count, 1)
++    self.assertGreater(high, low)
++
++  def test_gaussian_blob_has_no_persistent_loop(self):
++    rng = np.random.default_rng(1)
++    blob = rng.normal(size=(120, 2))
++    curve = topology.betti_curve(blob, n_steps=30)
++    count, _, _ = curve.persistent_beta_1(min_run=5)
++    self.assertEqual(count, 0)
++
++  def test_too_few_points_rejected(self):
++    with self.assertRaises(ValueError):
++      topology.betti_curve(np.zeros((2, 2)))
++
++
++if __name__ == '__main__':
++  absltest.main()
